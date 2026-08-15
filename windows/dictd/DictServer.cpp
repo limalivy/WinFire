@@ -203,6 +203,15 @@ bool DictServer::Init() {
                 std::lock_guard<std::mutex> lock(mu_);
                 if (dict_ && dict_->is_open()) dict_->ensure_runtime_indexes();
             }
+            // 精确单字内存表（二三组词热路径）：一次性全表扫描（~百 ms 持锁），
+            // 与 ensure_runtime_indexes 同在空闲期完成，使首个组词按键即走内存表。
+            {
+                ULONGLONG tTbl = GetTickCount64();
+                std::lock_guard<std::mutex> lock(mu_);
+                if (dict_ && dict_->is_open()) dict_->ensure_exact_char_tables();
+                DLOG(L"Init: exact char tables built in %lu ms\n",
+                     (unsigned long)(GetTickCount64() - tTbl));
+            }
             ULONGLONG tWarm = GetTickCount64();
             int warmed = 0;
             for (const char* p = "abcdefghijklmnopqrstuvwxyz"; *p; ++p) {

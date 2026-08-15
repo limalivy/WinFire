@@ -1,6 +1,8 @@
 //
 //  词库查询测试，对应 DictManager.swift
 //
+#include <sstream>
+
 #include "test_util.h"
 #include "fire/dict_manager.h"
 
@@ -238,4 +240,188 @@ TEST_CASE(dict_exact_code_chars_pagination) {
     auto p2 = dm.get_exact_code_chars("xx", 2);
     CHECK_EQ(p2.candidates.size(), (size_t)2);
     CHECK(!p2.has_next);
+}
+
+// ======================= 精确单字内存表：等价性 + 同步 =======================
+
+// SQL 参照实现：与 exact_statement_sql 同构（按 mode 取 type 过滤 + limit 分页），
+// 供对拍验证内存表与直查 SQL 的候选三元组（wbcode/text/type）与 has_next 全等。
+static QueryResult sql_reference_exact(const std::string& db_path, CodeMode mode,
+                                       const std::string& code, int page, int count) {
+    sqlite3* db = nullptr;
+    sqlite3_open(db_path.c_str(), &db);
+    std::string type_filter = (mode == CodeMode::Pinyin) ? "'py', 'user'" : "'wb', 'user'";
+    std::ostringstream sql;
+    sql << "select min(wbcode), text, type from wb_py_dict "
+        << "where query = '" << code << "' and length(text) = 1 and type in (" << type_filter
+        << ") group by text order by id limit " << (page - 1) * count << ", " << (count + 1);
+    sqlite3_stmt* stmt = nullptr;
+    QueryResult result;
+    if (sqlite3_prepare_v2(db, sql.str().c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* c0 = sqlite3_column_text(stmt, 0);
+            const unsigned char* c1 = sqlite3_column_text(stmt, 1);
+            const unsigned char* c2 = sqlite3_column_text(stmt, 2);
+            CandidateType type = CandidateType::Wb;
+            candidate_type_from_string(c2 ? (const char*)c2 : "", type);
+            result.candidates.emplace_back(c0 ? (const char*)c0 : "", c1 ? (const char*)c1 : "",
+                                           type);
+        }
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    if (result.candidates.size() > (size_t)count) {
+        result.has_next = true;
+        result.candidates.resize(count);
+    }
+    return result;
+}
+
+static void check_exact_equal(const QueryResult& got, const QueryResult& want,
+                              const char* label) {
+    CHECK_EQ(got.has_next, want.has_next);
+    CHECK_EQ(got.candidates.size(), want.candidates.size());
+    for (size_t i = 0; i < got.candidates.size() && i < want.candidates.size(); ++i) {
+        if (got.candidates[i].code != want.candidates[i].code ||
+            got.candidates[i].text != want.candidates[i].text ||
+            got.candidates[i].type != want.candidates[i].type) {
+            std::printf("  [FAIL] %s: candidate[%zu] got (%s,%s,%d) want (%s,%s,%d)\n", label,
+                        i, got.candidates[i].code.c_str(), got.candidates[i].text.c_str(),
+                        (int)got.candidates[i].type, want.candidates[i].code.c_str(),
+                        want.candidates[i].text.c_str(), (int)want.candidates[i].type);
+            testfx::failures()++;
+        }
+    }
+}
+
+static void seed_table_equiv() {
+    build_test_db("test_dict_table.sqlite", {
+        // 同码多字（跨页）：th 码 6 个 wb 单字
+        {"th", "我", "wb", "th"},
+        {"th", "握", "wb", "th"},
+        {"th", "卧", "wb", "th"},
+        {"th", "沃", "wb", "th"},
+        {"th", "蜗", "wb", "th"},
+        {"th", "哦", "wb", "th"},
+        {"thk", "他", "wb", "thk"},      // 3 码延伸字：不进 th 精确结果
+        {"thkb", "我们", "wb", "thkb"},  // 词：精确查询必须排除
+        // py 侧
+        {"xi", "西", "py", "xi"},
+        {"xihu", "西湖", "py", "xihu"},  // py 词：排除
+        // 同字同 query 跨 wb/py：两张表各自折叠
+        {"ss", "林", "wb", "ss"},
+        {"ssu", "林", "py", "ss"},
+        // argmin 折叠边角：tt 码 py 侧两行同字不同 wbcode（bb 后插入 aa<bb，
+        // 组代表 = aa 行、组序按该行 id），另有更晚插入的参照字
+        {"bb", "同", "py", "tt"},
+        {"aa", "同", "py", "tt"},
+        {"zz9", "志", "py", "tt"},
+        {"tt", "题", "wb", "tt"},
+    });
+}
+
+TEST_CASE(dict_exact_table_sql_equivalence) {
+    seed_table_equiv();
+    Config cfg;
+    cfg.db_path = "test_dict_table.sqlite";
+    cfg.candidate_count = 4;
+    cfg.code_mode = CodeMode::Wubi;
+    DictManager dm(cfg);
+    dm.ensure_exact_char_tables();  // 显式建表（查询路径也会懒构建）
+
+    const char* wb_codes[] = {"th", "thk", "thkb", "ss", "tt", "xi", "zz"};
+    for (const char* code : wb_codes) {
+        for (int page = 1; page <= 3; ++page) {
+            check_exact_equal(dm.get_exact_code_chars(code, page),
+                              sql_reference_exact(cfg.db_path, CodeMode::Wubi, code, page,
+                                                  cfg.candidate_count),
+                              (std::string("wb ") + code + " p" + std::to_string(page)).c_str());
+        }
+    }
+
+    cfg.code_mode = CodeMode::Pinyin;  // 切拼音模式：读 py 表
+    const char* py_codes[] = {"xi", "xihu", "ss", "tt"};
+    for (const char* code : py_codes) {
+        for (int page = 1; page <= 3; ++page) {
+            check_exact_equal(dm.get_exact_code_chars(code, page),
+                              sql_reference_exact(cfg.db_path, CodeMode::Pinyin, code, page,
+                                                  cfg.candidate_count),
+                              (std::string("py ") + code + " p" + std::to_string(page)).c_str());
+        }
+    }
+}
+
+TEST_CASE(dict_exact_table_sync_on_prepend) {
+    seed_table_equiv();
+    Config cfg;
+    cfg.db_path = "test_dict_table.sqlite";
+    cfg.code_mode = CodeMode::Wubi;
+    cfg.candidate_count = 4;
+    DictManager dm(cfg);
+    dm.get_exact_code_chars("th", 1);  // 触发建表（此后表为干净态）
+
+    // 单条置首/造词（负 id）：同步路径生效，用户字排最前
+    dm.prepend_candidate(Candidate("th", "沃", CandidateType::User));
+    auto r = dm.get_exact_code_chars("th", 1);
+    CHECK_EQ(r.candidates.size(), (size_t)4);
+    CHECK_STR_EQ(r.candidates.front().text, "沃");
+    CHECK(r.candidates.front().type == CandidateType::User);
+    // 同码其余字保持且去重（原 wb 行的「沃」被用户行取代，仍只出现一次）
+    int wo_count = 0;
+    for (int page = 1; page <= 3; ++page) {
+        for (const auto& c : dm.get_exact_code_chars("th", page).candidates) {
+            if (c.text == "沃") ++wo_count;
+        }
+    }
+    CHECK_EQ(wo_count, 1);
+    // 与 SQL 对拍：同步后全页等价
+    for (int page = 1; page <= 3; ++page) {
+        check_exact_equal(dm.get_exact_code_chars("th", page),
+                          sql_reference_exact(cfg.db_path, CodeMode::Wubi, "th", page,
+                                              cfg.candidate_count),
+                          "wb th after prepend");
+    }
+    // 未受影响的其它码不漂移
+    check_exact_equal(dm.get_exact_code_chars("ss", 1),
+                      sql_reference_exact(cfg.db_path, CodeMode::Wubi, "ss", 1,
+                                          cfg.candidate_count),
+                      "wb ss untouched");
+}
+
+TEST_CASE(dict_exact_table_word_prepend_no_effect) {
+    seed_table_equiv();
+    Config cfg;
+    cfg.db_path = "test_dict_table.sqlite";
+    cfg.code_mode = CodeMode::Wubi;
+    cfg.candidate_count = 4;
+    DictManager dm(cfg);
+    dm.get_exact_code_chars("th", 1);  // 建表
+
+    // 造「词」：精确单字结果不受影响（thkb 本就无单字条目）
+    dm.prepend_candidate(Candidate("thkb", "我们", CandidateType::User));
+    check_exact_equal(dm.get_exact_code_chars("thkb", 1),
+                      sql_reference_exact(cfg.db_path, CodeMode::Wubi, "thkb", 1,
+                                          cfg.candidate_count),
+                      "wb thkb word prepend");
+}
+
+TEST_CASE(dict_exact_table_rebuild_on_user_dict_update) {
+    seed_table_equiv();
+    Config cfg;
+    cfg.db_path = "test_dict_table.sqlite";
+    cfg.code_mode = CodeMode::Wubi;
+    cfg.candidate_count = 4;
+    DictManager dm(cfg);
+    dm.prepend_candidate(Candidate("dh", "乙", CandidateType::User));
+    auto with_user = dm.get_exact_code_chars("dh", 1);
+    CHECK_STR_EQ(with_user.candidates.front().text, "乙");
+
+    // 用户词全量替换（清空）：置脏重建，用户字消失
+    dm.update_user_dict("");
+    auto cleared = dm.get_exact_code_chars("dh", 1);
+    CHECK_EQ(cleared.candidates.size(), (size_t)0);
+    check_exact_equal(dm.get_exact_code_chars("th", 1),
+                      sql_reference_exact(cfg.db_path, CodeMode::Wubi, "th", 1,
+                                          cfg.candidate_count),
+                      "wb th after user dict update");
 }

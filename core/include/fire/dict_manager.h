@@ -42,6 +42,10 @@ public:
     // 已存在则秒过；一次性数百 ms，由 dictd 后台预热线程在空闲时调用。
     void ensure_runtime_indexes();
 
+    // 构建精确单字内存表（幂等）：一次性全表扫描（~百 ms 级），由 dictd 预热线程
+    // 在空闲时调用；查询路径到达时若仍未构建会懒构建。get_exact_code_chars 首选读表。
+    void ensure_exact_char_tables();
+
     // 候选结果变更代次（每次 clear_query_cache 递增）。供 dictd 纳入 CacheValidate
     // token 计算，DLL 据此失效本地缓存。
     uint64_t user_cache_generation() const { return user_cache_generation_; }
@@ -118,6 +122,24 @@ private:
     // update_user_dict）；单条 prepend 走定向失效（保住其余 LRU 热度）但代次
     // 同样递增。dictd 在 CacheValidate 响应里把它纳入 token，DLL 据此失效本地缓存。
     uint64_t user_cache_generation_ = 0;
+
+    // ---- 精确单字内存表（二三组词热路径，替代 exact| 的 SQLite + LRU 路径）----
+    // 内容 = exact_statement_sql 的完整结果集：length(text)=1，wb 表收 type
+    // ('wb','user')、py 表收 ('py','user')；按 (码,字) 组折叠对齐 group by text
+    // 语义（组代表 = min(wbcode) 行，并列取 id 较小者；组间按代表行 id 升序，
+    // 用户词负 id 天然在前）。分页 = vector 切片，顺序恒定。
+    // 线程安全：与 LRU / stmt 缓存同纪律——DictManager 全部状态由外部（dictd
+    // 的 mu_）串行化，本表读写均在调用方持锁下进行，无内部锁。
+    // 同步点：clear_query_cache（reinit/批量导入/用户词全量替换）置脏待重建；
+    // prepend_candidate（单条造词/置首）对该码重跑一次 SQL 后整组替换。
+    using ExactCharMap = std::unordered_map<std::string, std::vector<Candidate>>;
+    ExactCharMap exact_chars_wb_;
+    ExactCharMap exact_chars_py_;
+    bool exact_chars_dirty_ = true;  // true=待（重）建：初始 / db 或用户词批量变更 / 建表失败
+    // 单码定向同步：对该码按两种 type 过滤各重查一次（与 exact_statement_sql
+    // 同构、无 limit），整组替换两张表的该码条目。以 SQL 结果为准，杜绝折叠
+    // 规则与 SQLite group by 裸列取值的实现细节偏差。
+    void sync_exact_chars_for_code(const std::string& code);
 
     // 热路径查询语句缓存：以完整 SQL 文本为 key 复用已编译的 sqlite3_stmt*，
     // 避免每次按键都 sqlite3_prepare_v2 重新编译 SQL（P0 优化）。
