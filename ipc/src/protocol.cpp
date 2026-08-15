@@ -302,6 +302,21 @@ ReloadConfigRequest decode_reload_config_request(Reader& r) {
     return req;
 }
 
+// ---- AddUserWord ----
+std::vector<uint8_t> encode_add_user_word_request(const AddUserWordRequest& req) {
+    Writer w;
+    w.put_string(req.code);
+    w.put_string(req.text);
+    return w.take();
+}
+
+AddUserWordRequest decode_add_user_word_request(Reader& r) {
+    AddUserWordRequest req;
+    req.code = r.get_string();
+    req.text = r.get_string();
+    return req;
+}
+
 // ---- Error ----
 std::vector<uint8_t> encode_error(const ErrorMessage& err) {
     Writer w;

@@ -30,6 +30,7 @@ CInputSettingsPage::CInputSettingsPage() {
     m_wubiDing    = (int)g_config.wubi_ding_mode;
     m_wubiCodeTip = g_config.wubi_code_tip ? TRUE : FALSE;
     m_wubiAutoCommit = g_config.wubi_auto_commit ? TRUE : FALSE;
+    m_23GroupWords = g_config.enable_23_group_words ? TRUE : FALSE;
     m_toggleKey   = ToggleKeyToIndex(g_config.toggle_input_mode_key);
 }
 
@@ -41,6 +42,7 @@ void CInputSettingsPage::OnInitDialog() {
     firecfg::SetCheck(hwnd, IDC_CHK_SHOW_CODE, m_showCode);
     firecfg::SetCheck(hwnd, IDC_CHK_WUBI_CODE_TIP, m_wubiCodeTip);
     firecfg::SetCheck(hwnd, IDC_CHK_WUBI_AUTO_COMMIT, m_wubiAutoCommit);
+    firecfg::SetCheck(hwnd, IDC_CHK_23_GROUP_WORDS, m_23GroupWords);
     // 数字编辑框
     SetDlgItemInt(hwnd, IDC_EDIT_CAND_COUNT, m_candCount, FALSE);
 
@@ -73,13 +75,27 @@ void CInputSettingsPage::OnInitDialog() {
 
     // 顶字提示初始可见性（编码方案非纯五笔时显示）
     UpdateDingHintVisibility();
+    // 二三组词初始可用性（纯五笔 + 顶字关闭）
+    Update23GroupWordsEnabled();
 }
 
 void CInputSettingsPage::OnCommand(WPARAM wParam, LPARAM lParam) {
     // 编码方案下拉变化时，实时刷新顶字提示可见性
     if (LOWORD(wParam) == IDC_CMB_CODE_MODE && HIWORD(wParam) == CBN_SELCHANGE) {
         UpdateDingHintVisibility();
+        Update23GroupWordsEnabled();
     }
+    // 顶字下拉变化时，实时刷新二三组词可用性（两者互斥）
+    if (LOWORD(wParam) == IDC_CMB_WUBI_DING && HIWORD(wParam) == CBN_SELCHANGE) {
+        Update23GroupWordsEnabled();
+    }
+}
+
+void CInputSettingsPage::Update23GroupWordsEnabled() {
+    // 纯五笔 = 编码方案 index 0；顶字关闭 = index 0。
+    int code_sel = firecfg::CbGetSel(hwnd, IDC_CMB_CODE_MODE);
+    int ding_sel = firecfg::CbGetSel(hwnd, IDC_CMB_WUBI_DING);
+    Enable(IDC_CHK_23_GROUP_WORDS, code_sel == 0 && ding_sel == 0);
 }
 
 void CInputSettingsPage::UpdateDingHintVisibility() {
@@ -99,6 +115,7 @@ bool CInputSettingsPage::OnApply() {
     m_showCode    = firecfg::GetCheck(hwnd, IDC_CHK_SHOW_CODE);
     m_wubiCodeTip = firecfg::GetCheck(hwnd, IDC_CHK_WUBI_CODE_TIP);
     m_wubiAutoCommit = firecfg::GetCheck(hwnd, IDC_CHK_WUBI_AUTO_COMMIT);
+    m_23GroupWords = firecfg::GetCheck(hwnd, IDC_CHK_23_GROUP_WORDS);
     m_candCount   = (int)GetDlgItemInt(hwnd, IDC_EDIT_CAND_COUNT, nullptr, FALSE);
     if (m_candCount < 1) m_candCount = 1;
     if (m_candCount > 9) m_candCount = 9;  // 对应原 DDV_MinMaxInt(1,9)
@@ -121,6 +138,7 @@ void CInputSettingsPage::SyncToConfig() {
     g_config.wubi_ding_mode = (fire::WubiDingMode)m_wubiDing;
     g_config.wubi_code_tip = m_wubiCodeTip != FALSE;
     g_config.wubi_auto_commit = m_wubiAutoCommit != FALSE;
+    g_config.enable_23_group_words = m_23GroupWords != FALSE;
     if (m_toggleKey >= 0 && m_toggleKey < 4) {
         g_config.toggle_input_mode_key = kToggleKeys[m_toggleKey];
     }

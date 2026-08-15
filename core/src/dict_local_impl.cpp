@@ -18,6 +18,20 @@ QueryResult DictLocalImpl::GetReverseLookup(const std::string& pinyin, int page)
     return dict_->get_reverse_lookup_candidates(pinyin, page);
 }
 
+QueryResult DictLocalImpl::GetExactCodeChars(const std::string& code, int page) {
+    if (!dict_) return {};
+    return dict_->get_exact_code_chars(code, page);
+}
+
+bool DictLocalImpl::SaveUserWord(const std::string& code, const std::string& text) {
+    if (!dict_ || code.empty() || text.empty()) return false;
+    // 去重：已存在相同 (code, text) 的用户词则视为成功。
+    for (const auto& c : dict_->get_user_candidates()) {
+        if (c.code == code && c.text == text) return true;
+    }
+    return dict_->prepend_candidate(Candidate(code, text, CandidateType::User));
+}
+
 void DictLocalImpl::RememberDynamicFrequency(const std::string& query, const Candidate& candidate) {
     if (dict_) dict_->remember_dynamic_frequency(query, candidate);
 }

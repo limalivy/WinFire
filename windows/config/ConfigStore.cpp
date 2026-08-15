@@ -451,6 +451,7 @@ bool ConfigStore::LoadFromString(fire::Config& c, const std::string& json) {
     c.enable_whitespace_between_zh_en =
         GetBool(json, "enableWhitespaceBetweenZhEn", c.enable_whitespace_between_zh_en);
     c.wubi35_ding = GetBool(json, "wubi35Ding", c.wubi35_ding);
+    c.enable_23_group_words = GetBool(json, "enable23GroupWords", c.enable_23_group_words);
 
     c.code_mode = (fire::CodeMode)GetEnum(json, "codeMode", (int)c.code_mode, 0, 2);
     c.candidates_direction =
@@ -523,6 +524,7 @@ std::string ConfigStore::Serialize(const fire::Config& c) {
     o << "  \"enablePunctuationCommit\": " << Bool(c.enable_punctuation_commit) << ",\n";
     o << "  \"enableWhitespaceBetweenZhEn\": " << Bool(c.enable_whitespace_between_zh_en) << ",\n";
     o << "  \"wubi35Ding\": " << Bool(c.wubi35_ding) << ",\n";
+    o << "  \"enable23GroupWords\": " << Bool(c.enable_23_group_words) << ",\n";
     o << "  \"codeMode\": " << (int)c.code_mode << ",\n";
     o << "  \"candidatesDirection\": " << (int)c.candidates_direction << ",\n";
     o << "  \"wubiDingMode\": " << (int)c.wubi_ding_mode << ",\n";

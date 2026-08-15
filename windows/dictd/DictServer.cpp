@@ -450,6 +450,47 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
                  req.source.c_str(), (unsigned long long)config_token_);
             return MsgType::ReloadConfig;  // 异步，无响应
         }
+        case MsgType::ExactCodeQuery: {
+            // 二三组词：精确单字查询（query = code，非前缀 glob），供分段组词/造词选字。
+            QueryRequest req = decode_query_request(r);
+            fire::QueryResult result;
+            if (dict_) result = dict_->get_exact_code_chars(req.query, req.page);
+            responsePayload = encode_query_result(result);
+            needResponse = true;
+            return MsgType::ExactCodeQuery;
+        }
+        case MsgType::AddUserWord: {
+            // 二三组词造词完成：写 sqlite 用户词，并全量同步 user-dict.txt
+            //（保证 config.exe 记事本编辑 / 重建词库 reload_user_dict 后词条不丢）。
+            AddUserWordRequest req = decode_add_user_word_request(r);
+            bool ok = false;
+            if (dict_ && r.ok() && !req.code.empty() && !req.text.empty()) {
+                bool exists = false;
+                for (const auto& c : dict_->get_user_candidates()) {
+                    if (c.code == req.code && c.text == req.text) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (exists) {
+                    ok = true;  // 去重：已存在视为成功
+                } else {
+                    ok = dict_->prepend_candidate(
+                        fire::Candidate(req.code, req.text, fire::CandidateType::User));
+                }
+                if (ok) {
+                    std::ofstream f(firecfg::GetUserDictPath(),
+                                    std::ios::binary | std::ios::trunc);
+                    f << dict_->get_user_dict_content();
+                    ok = f.good();
+                }
+                DLOG(L"AddUserWord: code='%hs' ok=%d\n", req.code.c_str(), ok ? 1 : 0);
+            }
+            // 协议不变量：客户端 SendAsync 的消息类型必须 needResponse=false，
+            // 否则孤儿响应帧会让后续同步请求整体错位一格（造词后查询全部
+            // 拿到上一次按键的陈旧候选）。与 RememberFreq 等异步消息一致。
+            return MsgType::AddUserWord;  // 异步，无响应
+        }
         default: {
             ErrorMessage err;
             err.code = -1;

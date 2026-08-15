@@ -4,6 +4,7 @@
   "wubiCodeTip": true,
   "enableWordInput": true,
   "enableDynamicFrequency": false,
+  "enable23GroupWords": false,
   "candidateCount": 5,
   "codeMode": 2,
   "punctuationMode": 1,

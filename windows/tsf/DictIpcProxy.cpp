@@ -194,6 +194,54 @@ fire::QueryResult DictIpcProxy::GetReverseLookup(const std::string& pinyin, int 
     return decode_query_result(r);
 }
 
+fire::QueryResult DictIpcProxy::GetExactCodeChars(const std::string& code, int page) {
+    // 本地 LRU：query 加 "e|" 前缀与前缀查询区分（同串两种语义）。
+    // 二三组词每键会对多个 2/3 码子串做精确查询，命中缓存可省大量 IPC 往返。
+    std::string cache_query = "e|" + code;
+    if (dll_cache_enabled_) {
+        DllCacheKey key{cache_query, page};
+        fire::QueryResult cached;
+        if (dll_cache_get(key, cached)) {
+            FIRE_LOG(L"[WinFire] GetExactCodeChars: HIT cache q='%hs' results=%zu\n",
+                     code.c_str(), cached.candidates.size());
+            return cached;
+        }
+    }
+    QueryRequest req;
+    req.query = code;
+    req.page = page;
+    MsgType respType;
+    std::vector<uint8_t> respPayload;
+    if (!client_.SendRequest(MsgType::ExactCodeQuery, encode_query_request(req), respType,
+                             respPayload, kSyncTimeoutMs)) {
+        available_ = false;
+        return {};
+    }
+    available_ = true;
+    if (respType != MsgType::ExactCodeQuery) return {};
+    Reader r(respPayload);
+    fire::QueryResult result = decode_query_result(r);
+    if (dll_cache_enabled_) {
+        dll_cache_put(DllCacheKey{cache_query, page}, result);
+    }
+    return result;
+}
+
+bool DictIpcProxy::SaveUserWord(const std::string& code, const std::string& text) {
+    // 二三组词造词完成：dictd 写 sqlite 用户词并同步 user-dict.txt。
+    // 必须 fire-and-forget：dictd 侧要做两次无索引全表扫描（type='user'）+
+    // sqlite INSERT + user-dict.txt 重写，同步 20ms 超时极易超时——一旦超时
+    // Disconnect + available_=false，在记事本等 OnTestKeyDown 宿主里表现为
+    // 造词后"卡字"（只剩英文直通）。引擎本就忽略返回值（失败不阻断上屏），
+    // 无需等响应；同连接 FIFO 保证 dictd 先落库再处理后续查询帧。
+    AddUserWordRequest req;
+    req.code = code;
+    req.text = text;
+    bool queued = client_.SendAsync(MsgType::AddUserWord, encode_add_user_word_request(req));
+    FIRE_LOG(L"[WinFire] SaveUserWord: code='%hs' queued=%d\n", code.c_str(), queued ? 1 : 0);
+    return queued;
+}
+
 void DictIpcProxy::RememberDynamicFrequency(const std::string& query,
                                             const fire::Candidate& candidate) {
     FreqRequest req;

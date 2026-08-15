@@ -25,6 +25,13 @@ public:
     virtual QueryResult GetCandidates(const std::string& query, int page) = 0;
     virtual QueryResult GetReverseLookup(const std::string& pinyin, int page) = 0;
 
+    // ---- 二三组词（同步，热路径）----
+    // 精确匹配某编码的全体单字（query = code，非前缀），供分段组词 / 造词选字。
+    virtual QueryResult GetExactCodeChars(const std::string& code, int page) = 0;
+    // 造词完成后的持久化：写入用户词（sqlite；dictd 侧额外同步 user-dict.txt）。
+    // 已存在相同 (code, text) 的用户词时静默成功（去重）。
+    virtual bool SaveUserWord(const std::string& code, const std::string& text) = 0;
+
     // ---- 调频 / 用户词 ----
     virtual void RememberDynamicFrequency(const std::string& query, const Candidate& candidate) = 0;
     virtual void SetCandidateToFirst(const std::string& query, const Candidate& candidate) = 0;

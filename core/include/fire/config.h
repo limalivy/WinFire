@@ -96,6 +96,9 @@ struct Config {
     bool wubi35_ding = false;                   // 历史布尔开关，兼容用
     WubiDingMode wubi_ding_mode = WubiDingMode::None;
 
+    // 二三组词：纯五笔 + 顶字关闭时生效，按每字 2/3 码分段拼接组词（拼音式）
+    bool enable_23_group_words = false;
+
     bool enable_word_input = true;              // 是否允许词组（否则 length(text)=1）
     bool enable_dynamic_frequency = false;      // 动态调频
     std::map<std::string, std::string> dynamic_frequency_memory;  // query -> text

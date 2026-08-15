@@ -31,6 +31,8 @@ public:
 
     QueryResult GetCandidates(const std::string& query, int page) override;
     QueryResult GetReverseLookup(const std::string& pinyin, int page) override;
+    QueryResult GetExactCodeChars(const std::string& code, int page) override;
+    bool SaveUserWord(const std::string& code, const std::string& text) override;
     void RememberDynamicFrequency(const std::string& query, const Candidate& candidate) override;
     void SetCandidateToFirst(const std::string& query, const Candidate& candidate) override;
     bool PrependCandidate(const Candidate& candidate) override;

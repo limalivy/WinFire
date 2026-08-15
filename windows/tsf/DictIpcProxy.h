@@ -43,6 +43,8 @@ public:
 
     fire::QueryResult GetCandidates(const std::string& query, int page) override;
     fire::QueryResult GetReverseLookup(const std::string& pinyin, int page) override;
+    fire::QueryResult GetExactCodeChars(const std::string& code, int page) override;
+    bool SaveUserWord(const std::string& code, const std::string& text) override;
     void RememberDynamicFrequency(const std::string& query, const fire::Candidate& candidate) override;
     void SetCandidateToFirst(const std::string& query, const fire::Candidate& candidate) override;
     bool PrependCandidate(const fire::Candidate& candidate) override;

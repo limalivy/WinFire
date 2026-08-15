@@ -105,7 +105,9 @@
 - **坑点**：`PROPSHEETHEADER.dwFlags` 用 `phpage` 数组（已 `CreatePropertySheetPage` 创建的句柄）时
   **不能**带 `PSH_PROPSHEETPAGE`（该标志表示用 `ppsp` 结构数组，会让 PropertySheet 把 `phpage` 当指针解引用导致 0xC0000005）。
 - 属性页 / Tab：输入设置、标点与中英文、按应用模式、输入统计、词库管理、主题。
-  - 输入设置：词组/动态调频/反查/显示编码/五笔编码提示/唯一候选自动上屏/候选个数/编码方案/候选方向/顶字/中英切换键。
+  - 输入设置：词组/动态调频/反查/显示编码/五笔编码提示/唯一候选自动上屏/候选个数/编码方案/候选方向/顶字/中英切换键/
+    二三组词（勾选框联动：仅「纯五笔」且「顶字=关闭」时可用，`Update23GroupWordsEnabled` 响应
+    两个下拉的 `CBN_SELCHANGE`；对应 config 键 `enable23GroupWords`，机制见 [core.md](./core.md) §2.4）。
   - 标点与中英文：标点模式（中文 / 英文）、中英切换键。
   - 按应用模式：`keep_app_input_mode`、模式提示时机、应用固定输入模式列表（增删）。
   - 输入统计：统计开关、累计字数、不同词条数、字词频列表、清除/仅清字词频/导出 CSV。

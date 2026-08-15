@@ -15,7 +15,7 @@ LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
 IDI_WINFIRE ICON  "..\\..\\resources\\icons\\winfire.ico"
 
 //////////////////// 输入设置页 ////////////////////
-IDD_PAGE_INPUT DIALOGEX 0, 0, 260, 252
+IDD_PAGE_INPUT DIALOGEX 0, 0, 260, 266
 STYLE DS_SETFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
 CAPTION "输入设置"
 FONT 9, "MS Shell Dlg"
@@ -37,6 +37,8 @@ BEGIN
     LTEXT   "仅在“纯五笔”编码方案下生效", IDC_STATIC_DING_HINT, 66, 210, 190, 8
     LTEXT   "中英切换键:",         IDC_STATIC,           12, 228, 50, 10
     COMBOBOX                        IDC_CMB_TOGGLE_KEY,   66, 226, 120, 60, CBS_DROPDOWNLIST | WS_TABSTOP
+    CONTROL "二三组词",            IDC_CHK_23_GROUP_WORDS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 246, 60, 12
+    LTEXT   "仅纯五笔且顶字关闭时可用", IDC_STATIC,       78, 248, 180, 8
 END
 
 //////////////////// 标点与中英文页 ////////////////////

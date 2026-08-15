@@ -1,10 +1,12 @@
 //
 //  input_engine.cpp — 对应 Fire/FireInputController.swift + Fire/Fire.swift
-//  16 段 handler 链 + 35/52/53 顶字状态机。
+//  17 段 handler 链 + 35/52/53 顶字状态机 + 二三组词/造词状态机。
 //
 #include "fire/input_engine.h"
 
+#include <algorithm>
 #include <cctype>
+#include <functional>
 
 namespace fire {
 
@@ -106,6 +108,7 @@ void InputEngine::save_input_mode_for_app(const std::string& app_id) {
 // ---- _originalString didSet 等价 ----
 void InputEngine::set_original_string(const std::string& value) {
     original_string_ = value;
+    group23_escape_hold_ = false;  // 编码变动后重新允许自动进入造词
     if (cur_page_ != 1) {
         cur_page_ = 1;
         mark_text();
@@ -152,6 +155,13 @@ bool InputEngine::is_reverse_lookup_mode() const {
 
 // 对应 getWubi35DingDisplayOriginalString
 std::string InputEngine::display_original_string() const {
+    // 造词中：已选字 + 剩余编码（如「万oau」）
+    if (group23_creating_) {
+        std::string s;
+        for (const auto& p : group23_picked_) s += p.second;
+        s += group23_remaining_code();
+        return s;
+    }
     if (!(input_mode_ == InputMode::ZhHans && current_wubi_ding_mode() == WubiDingMode::Ding35 &&
           config_.code_mode == CodeMode::Wubi && wubi35_has_space_after_third_)) {
         return original_string_;
@@ -200,6 +210,188 @@ bool InputEngine::commit_wubi52_leading_pair_and_carry(const std::string& next_i
     return true;
 }
 
+// ======================= 二三组词 =======================
+
+// 激活条件：开关打开 + 纯五笔 + 顶字关闭 + 中文 + 非反查/临时英文。
+bool InputEngine::group23_active() const {
+    return config_.enable_23_group_words && config_.code_mode == CodeMode::Wubi &&
+           current_wubi_ding_mode() == WubiDingMode::None && input_mode_ == InputMode::ZhHans &&
+           !is_reverse_lookup_mode() &&
+           (original_string_.empty() || original_string_[0] != config_.temp_en_trigger);
+}
+
+// 造词中尚未消费的编码 = 全部编码 - 已选字占用
+std::string InputEngine::group23_remaining_code() const {
+    size_t used = 0;
+    for (const auto& p : group23_picked_) used += p.first.size();
+    if (used >= original_string_.size()) return "";
+    return original_string_.substr(used);
+}
+
+// 造词候选：剩余编码前 2/3 码的精确单字，空时补 Placeholder 提示。
+// 剩余恰为 3 码时优先展示 3 码字：此时选 2 码字会剩 1 个无法分段的死码，
+// 而 3 码字能一次收尾完成造词（2 码字仍保留，仅排后）。
+std::vector<Candidate> InputEngine::group23_segment_candidates() {
+    std::vector<Candidate> out;
+    std::string remaining = group23_remaining_code();
+    if (remaining.size() >= 2) {
+        QueryResult c2 = dict_.GetExactCodeChars(remaining.substr(0, 2), 1);
+        QueryResult c3;
+        if (remaining.size() >= 3) {
+            c3 = dict_.GetExactCodeChars(remaining.substr(0, 3), 1);
+        }
+        bool prefer3 = remaining.size() == 3;
+        const std::vector<Candidate>& first = prefer3 ? c3.candidates : c2.candidates;
+        const std::vector<Candidate>& second = prefer3 ? c2.candidates : c3.candidates;
+        for (const auto& c : first) out.push_back(c);
+        for (const auto& c : second) out.push_back(c);
+    }
+    if (out.empty() && !remaining.empty()) {
+        out.emplace_back(remaining, remaining, CandidateType::Placeholder);
+    }
+    return out;
+}
+
+// 动态分段组词：把 code 按「每字 2/3 码」枚举全部可成立的分段（每段都能精确
+// 查到单字），组合出词候选。生成「全首选」+「逐段换备选」两类组合，按段内
+// 位次和排序，去重后截断到 candidate_count 个。编码为纯字母（ASCII），直接按
+// 字节切分。
+std::vector<Candidate> InputEngine::group23_combined_candidates(const std::string& code) {
+    std::vector<Candidate> out;
+    size_t n = code.size();
+    if (n < 4 || n > 24) return out;  // 单字交给前缀查询；24 码为防御上限
+
+    // 子串 → 精确单字候选（懒加载，跨分段复用）
+    std::map<std::string, std::vector<Candidate>> chunk_chars;
+    auto chars_of = [&](const std::string& chunk) -> const std::vector<Candidate>& {
+        auto it = chunk_chars.find(chunk);
+        if (it == chunk_chars.end()) {
+            QueryResult r = dict_.GetExactCodeChars(chunk, 1);
+            it = chunk_chars.emplace(chunk, std::move(r.candidates)).first;
+        }
+        return it->second;
+    };
+
+    struct Combo {
+        int rank = 0;                     // 各段位次之和，越小越靠前
+        std::string text;
+        std::vector<std::string> parts;   // 逐字拆分（供字频统计）
+    };
+    std::vector<Combo> combos;
+    std::vector<const std::vector<Candidate>*> chunk_lists;  // 当前分段的各段候选
+
+    std::function<void(size_t)> dfs = [&](size_t pos) {
+        if (pos == n) {
+            // 完整分段：全首选 + 逐段换备选
+            auto emit = [&](const std::vector<int>& idx) {
+                Combo cb;
+                for (size_t i = 0; i < idx.size(); ++i) {
+                    const Candidate& c = (*chunk_lists[i])[idx[i]];
+                    cb.text += c.text;
+                    cb.parts.push_back(c.text);
+                    cb.rank += idx[i];
+                }
+                combos.push_back(std::move(cb));
+            };
+            std::vector<int> top(chunk_lists.size(), 0);
+            emit(top);
+            int alt = std::max(1, config_.candidate_count);
+            for (size_t i = 0; i < chunk_lists.size(); ++i) {
+                int limit = std::min(alt, static_cast<int>(chunk_lists[i]->size()));
+                for (int v = 1; v < limit; ++v) {
+                    std::vector<int> idx = top;
+                    idx[i] = v;
+                    emit(idx);
+                }
+            }
+            return;
+        }
+        for (size_t len : {size_t{2}, size_t{3}}) {
+            if (pos + len > n) continue;
+            const auto& chars = chars_of(code.substr(pos, len));
+            if (chars.empty()) continue;
+            chunk_lists.push_back(&chars);
+            dfs(pos + len);
+            chunk_lists.pop_back();
+        }
+    };
+    dfs(0);
+
+    std::stable_sort(combos.begin(), combos.end(), [](const Combo& a, const Combo& b) {
+        if (a.rank != b.rank) return a.rank < b.rank;
+        return a.text < b.text;
+    });
+    int cap = std::max(1, config_.candidate_count);
+    std::vector<std::string> seen;
+    for (auto& cb : combos) {
+        if (std::find(seen.begin(), seen.end(), cb.text) != seen.end()) continue;
+        if (static_cast<int>(out.size()) >= cap) break;
+        seen.push_back(cb.text);
+        hanzi_frequency_parts_by_candidate_[cb.text] = std::move(cb.parts);
+        out.emplace_back(code, cb.text, CandidateType::Wb);
+    }
+    return out;
+}
+
+void InputEngine::group23_enter_creating() {
+    group23_creating_ = true;
+    group23_manual_ = true;  // 手动进入：锁定造词流程，不自动回落
+    group23_picked_.clear();
+    cur_page_ = 1;
+    mark_text();
+    refresh_candidates_window();
+}
+
+void InputEngine::group23_exit_creating() {
+    group23_creating_ = false;
+    group23_manual_ = false;
+    group23_escape_hold_ = true;  // 编码不变时不再自动进入（避免 Esc 后立刻重进）
+    group23_picked_.clear();
+    cur_page_ = 1;
+    mark_text();
+    refresh_candidates_window();
+}
+
+void InputEngine::group23_pick(const Candidate& candidate) {
+    group23_picked_.emplace_back(candidate.code, candidate.text);
+    cur_page_ = 1;
+    if (group23_remaining_code().empty()) {
+        group23_finish();
+        return;
+    }
+    mark_text();
+    refresh_candidates_window();
+}
+
+void InputEngine::group23_finish() {
+    std::string code = original_string_;
+    std::string text;
+    std::vector<std::string> parts;
+    for (const auto& p : group23_picked_) {
+        text += p.second;
+        parts.push_back(p.second);
+    }
+    group23_creating_ = false;
+    group23_manual_ = false;
+    group23_picked_.clear();
+    if (code.empty() || text.empty()) {
+        clean();
+        return;
+    }
+    dict_.SaveUserWord(code, text);  // 持久化用户词（失败不阻断上屏）
+    hanzi_frequency_parts_by_candidate_[text] = std::move(parts);
+    insert_candidate(Candidate(code, text, CandidateType::User));  // 上屏 + 统计 + clean
+}
+
+// 组合候选上屏 = 隐式造词：候选文本以组合身份存活且编码即当前输入时，
+// 自动存入用户词库（下次同码置顶，与码表词共存；SaveUserWord 自带去重）。
+void InputEngine::maybe_save_group23_combo_word(const Candidate& candidate) {
+    if (!group23_active() || candidate.text.empty()) return;
+    if (candidate.code != original_string_) return;
+    if (group23_combo_texts_.find(candidate.text) == group23_combo_texts_.end()) return;
+    dict_.SaveUserWord(candidate.code, candidate.text);
+}
+
 // ---- 翻页 ----
 void InputEngine::prev_page() {
     int old = cur_page_;
@@ -216,6 +408,11 @@ void InputEngine::next_page() {
 void InputEngine::clean() {
     wubi35_pending_fourth_ = false;
     wubi35_has_space_after_third_ = false;
+    group23_creating_ = false;
+    group23_manual_ = false;
+    group23_escape_hold_ = false;
+    group23_picked_.clear();
+    group23_combo_texts_.clear();
     hanzi_frequency_parts_by_candidate_.clear();
     original_string_.clear();
     cur_page_ = 1;
@@ -225,6 +422,7 @@ void InputEngine::clean() {
 
 // ---- insertCandidate / insertText ----
 void InputEngine::insert_candidate(const Candidate& candidate) {
+    maybe_save_group23_combo_word(candidate);  // 组合候选上屏 = 隐式造词
     CandidateInsertedInfo info;
     info.candidate = candidate;
     info.app_id = client_.bundle_id();
@@ -295,10 +493,21 @@ void InputEngine::commit_original_text_as_uppercase() {
 
 // ---- updateCandidates ----
 void InputEngine::update_candidates() {
+    hanzi_frequency_parts_by_candidate_.clear();
+    group23_combo_texts_.clear();
+
+    // 二三组词造词选字中：候选 = 剩余编码前 2/3 码的精确单字，单页展示
+    //（剩余恰为 3 码时 3 码字优先，见 group23_segment_candidates）。
+    // 未选字的造词态（回退态）不走此分支——先算普通候选再决定是否回退。
+    if (group23_creating_ && !group23_picked_.empty()) {
+        candidates_ = group23_segment_candidates();
+        has_next_ = false;
+        return;
+    }
+
     QueryResult r = get_candidates(original_string_, cur_page_);
     has_next_ = r.has_next;
     std::vector<Candidate>& candidates = r.candidates;
-    hanzi_frequency_parts_by_candidate_.clear();
 
     bool wubi_common = input_mode_ == InputMode::ZhHans && config_.code_mode == CodeMode::Wubi &&
                        !is_reverse_lookup_mode() && cur_page_ == 1 &&
@@ -348,15 +557,74 @@ void InputEngine::update_candidates() {
         }
     }
 
+    // 二三组词：动态分段组合候选合并进第 1 页（词库结果在前，组合在后；
+    // 52/53 顶与二三组词互斥——激活条件要求顶字关闭，不会同时进入）。
+    // 造词回退态（未选字）也要计算组合：下方「普通候选出现即回落」依赖它。
+    if (group23_active() && cur_page_ == 1) {
+        std::vector<Candidate> combos = group23_combined_candidates(original_string_);
+        if (!combos.empty()) {
+            std::vector<Candidate> merged;
+            for (const auto& c : candidates) {
+                if (c.type == CandidateType::Placeholder) continue;  // 无命中占位让位组合
+                merged.push_back(c);
+            }
+            for (const auto& c : combos) {
+                bool dup = false;
+                for (const auto& m : merged) {
+                    if (m.text == c.text) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;  // 码表/用户词已有同文本词条：不算组合候选
+                group23_combo_texts_.insert(c.text);  // 上屏时隐式造词
+                merged.push_back(c);
+            }
+            candidates = std::move(merged);  // 经引用回写，供下方回退判断与末尾赋值使用
+        }
+    }
+
+    // 二三组词回退造词：普通候选完全为空（词库与动态组词均未命中）且未 Esc 暂停
+    // 时，进入造词回退态显示段候选；普通候选出现时自动回落（手动 / 进入除外）。
+    // 选字中的造词在函数开头已返回，不会走到这里。
+    if (group23_active() && !group23_escape_hold_ && utf8_length(original_string_) > 0) {
+        bool any = false;
+        for (const auto& c : candidates) {
+            if (c.type != CandidateType::Placeholder) {
+                any = true;
+                break;
+            }
+        }
+        if (!any && !group23_creating_) {
+            group23_creating_ = true;  // 回退态（未选字）
+            group23_manual_ = false;
+            group23_picked_.clear();
+            cur_page_ = 1;
+        } else if (any && group23_creating_ && !group23_manual_ && group23_picked_.empty()) {
+            group23_creating_ = false;  // 普通候选出现，自动回落
+        }
+        if (group23_creating_ && group23_picked_.empty()) {
+            candidates_ = group23_segment_candidates();
+            has_next_ = false;
+            return;
+        }
+    }
+
     candidates_ = std::move(candidates);
 }
 
 // ---- refreshCandidatesWindow ----
 void InputEngine::refresh_candidates_window() {
+    // 配置热切换可能让造词态失去激活条件（如中途开启顶字），静默回落普通输入
+    if (group23_creating_ && !group23_active()) {
+        group23_creating_ = false;
+        group23_picked_.clear();
+    }
     update_candidates();
-    // 满 4 码唯一候选自动上屏
-    if (!is_reverse_lookup_mode() && config_.wubi_auto_commit && candidates_.size() == 1 &&
-        utf8_length(original_string_) >= 4 &&
+
+    // 满 4 码唯一候选自动上屏（二三组词下禁用：4 码可能是词的中途）
+    if (!is_reverse_lookup_mode() && !group23_active() && config_.wubi_auto_commit &&
+        candidates_.size() == 1 && utf8_length(original_string_) >= 4 &&
         candidates_.front().type != CandidateType::Placeholder) {
         bool ding53_block = current_wubi_ding_mode() == WubiDingMode::Ding53 &&
                             config_.code_mode == CodeMode::Wubi &&
@@ -388,6 +656,8 @@ void InputEngine::refresh_candidates_window() {
 std::optional<bool> InputEngine::hotkey_handler(const KeyEvent& e) {
     // control + 数字：调整候选到首位
     if (e.is_modifier_change) return std::nullopt;
+    // 造词中禁用置首：候选是单字而 query 是整段编码，置首会误写用户词
+    if (group23_creating_) return std::nullopt;
     int num;
     if (!e.is_digit(num)) return std::nullopt;
     if (e.control && !e.shift && !e.option && !e.command && num > 0 &&
@@ -489,6 +759,61 @@ std::optional<bool> InputEngine::page_key_handler(const KeyEvent& e) {
             if (old != cur_page_) refresh_candidates_window();
             return true;
         }
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> InputEngine::group23_handler(const KeyEvent& e) {
+    if (!group23_active()) return std::nullopt;
+
+    // ---- 造词模式 ----
+    if (group23_creating_) {
+        if (e.special == SpecialKey::Backspace) {
+            if (!group23_picked_.empty()) {
+                group23_picked_.pop_back();  // 撤销最近选定的字，其编码回到剩余区
+                cur_page_ = 1;
+                mark_text();
+                refresh_candidates_window();
+            } else if (!original_string_.empty()) {
+                set_original_string(utf8_drop_last(original_string_));
+            }
+            return true;
+        }
+        if (e.special == SpecialKey::Escape) {
+            group23_exit_creating();  // 放弃造词，回到普通输入（编码保留）
+            return true;
+        }
+        if (e.special == SpecialKey::Enter) {
+            insert_text(original_string_);  // 原码上屏并退出（clean 重置造词态）
+            return true;
+        }
+        if (e.special == SpecialKey::Space) {
+            if (!candidates_.empty() && candidates_.front().type != CandidateType::Placeholder) {
+                group23_pick(candidates_.front());
+            }
+            return true;
+        }
+        int number;
+        if (e.is_digit(number)) {
+            int index = number - 1;
+            if (index >= 0 && index < static_cast<int>(candidates_.size()) &&
+                candidates_[index].type != CandidateType::Placeholder) {
+                group23_pick(candidates_[index]);
+            }
+            return true;  // 越界：消费不动作
+        }
+        if (str_is_all_alpha(e.text)) {
+            set_original_string(original_string_ + e.text);
+            return true;
+        }
+        if (!e.text.empty()) return true;  // 造词中其他标点（含 /）：消费忽略
+        return std::nullopt;
+    }
+
+    // ---- 普通模式：组字区非空（至少一个完整 2 码段）时 / 强制进入造词 ----
+    if (e.text == "/" && utf8_length(original_string_) >= 2) {
+        group23_enter_creating();
+        return true;
     }
     return std::nullopt;
 }
@@ -758,6 +1083,7 @@ std::optional<bool> InputEngine::punctuation_key_handler(const KeyEvent& e) {
         if (config_.enable_punctuation_commit && utf8_length(original_string_) > 0 &&
             !candidates_.empty() && candidates_.front().type != CandidateType::Placeholder) {
             Candidate first = candidates_.front();
+            maybe_save_group23_combo_word(first);  // 组合候选经标点上屏同样视为造词
             remember_dynamic_frequency_if_needed(first);
             std::string committed = first.text + *result;
             CandidateInsertedInfo info;
@@ -780,11 +1106,12 @@ bool InputEngine::handle_key(const KeyEvent& e) {
         &InputEngine::hotkey_handler,      &InputEngine::caps_lock_handler,
         &InputEngine::flag_changed_handler, &InputEngine::en_mode_handler,
         &InputEngine::predictor_handler,   &InputEngine::page_key_handler,
-        &InputEngine::delete_key_handler,  &InputEngine::wubi52_ding_handler,
-        &InputEngine::wubi53_ding_handler, &InputEngine::wubi35_ding_handler,
-        &InputEngine::char_key_handler,    &InputEngine::number_key_handler,
-        &InputEngine::esc_key_handler,     &InputEngine::enter_key_handler,
-        &InputEngine::space_key_handler,   &InputEngine::punctuation_key_handler,
+        &InputEngine::group23_handler,     &InputEngine::delete_key_handler,
+        &InputEngine::wubi52_ding_handler, &InputEngine::wubi53_ding_handler,
+        &InputEngine::wubi35_ding_handler, &InputEngine::char_key_handler,
+        &InputEngine::number_key_handler,  &InputEngine::esc_key_handler,
+        &InputEngine::enter_key_handler,   &InputEngine::space_key_handler,
+        &InputEngine::punctuation_key_handler,
     };
     for (H h : handlers) {
         std::optional<bool> r = (this->*h)(e);

@@ -395,3 +395,19 @@ TEST_CASE(ipc_reader_bad_candidate_type_fails) {
     r.get_candidate();
     CHECK(!r.ok());
 }
+
+TEST_CASE(ipc_add_user_word_roundtrip) {
+    AddUserWordRequest req;
+    req.code = "fkoau";
+    req.text = "万历";
+    auto payload = encode_add_user_word_request(req);
+    Reader r(payload);
+    AddUserWordRequest got = decode_add_user_word_request(r);
+    CHECK(r.ok());
+    CHECK_STR_EQ(got.code, "fkoau");
+    CHECK_STR_EQ(got.text, "万历");
+
+    // 消息类型登记
+    CHECK_EQ((int)MsgType::ExactCodeQuery, 0x0F);
+    CHECK_EQ((int)MsgType::AddUserWord, 0x10);
+}

@@ -405,6 +405,79 @@ QueryResult DictManager::get_reverse_lookup_candidates(const std::string& pinyin
     return result;
 }
 
+// 二三组词：精确匹配某编码的全体单字（statement 见 exact_statement_sql）
+std::string DictManager::exact_statement_sql() const {
+    int candidate_count = config_.candidate_count;
+    CodeMode code_mode = config_.code_mode;
+    std::string type_filter;
+    if (code_mode == CodeMode::Wubi) {
+        type_filter = "and type in ('wb', 'user')";
+    } else if (code_mode == CodeMode::Pinyin) {
+        type_filter = "and type in ('py', 'user')";
+    }
+    // order by id：用户词为负 id 天然排前，其后按码表顺序。
+    std::ostringstream sql;
+    sql << "select min(wbcode), text, type "
+        << "from wb_py_dict "
+        << "where query = :code and length(text) = 1 " << type_filter << " "
+        << "group by text order by id "
+        << "limit :offset, " << (candidate_count + 1);
+    return sql.str();
+}
+
+QueryResult DictManager::get_exact_code_chars(const std::string& code, int page) {
+    check_db_changed();
+    prepare_statement();
+    QueryResult result;
+    if (code.empty() || !db_) return result;
+
+    // 与前缀查询共用 LRU（仅 1-3 码首屏），key 加前缀区分两种查询语义。
+    bool cache_eligible = (page == 1) && (utf8_count(code) <= 3);
+    std::string key = "exact|" + cache_key(code);
+    if (cache_eligible) {
+        CacheEntry cached;
+        if (cache_get(key, cached)) {
+            result.candidates = cached.candidates;
+            result.has_next = cached.has_next;
+            return result;
+        }
+    }
+
+    sqlite3_stmt* stmt = acquire_stmt(exact_statement_sql());
+    if (!stmt) return result;
+    sqlite3_bind_text(stmt, sqlite3_bind_parameter_index(stmt, ":code"), code.c_str(), -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, sqlite3_bind_parameter_index(stmt, ":offset"),
+                     (page - 1) * config_.candidate_count);
+
+    std::vector<Candidate> candidates;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        std::string wbcode = col_text(stmt, 0);
+        std::string text = col_text(stmt, 1);
+        std::string type_str = col_text(stmt, 2);
+        CandidateType type = CandidateType::Wb;
+        candidate_type_from_string(type_str, type);
+        candidates.emplace_back(wbcode, text, type);
+    }
+    // 语句缓存复用：reset 释放本次执行状态，保留已编译语句。
+    sqlite3_reset(stmt);
+
+    int count = config_.candidate_count;
+    bool has_next = static_cast<int>(candidates.size()) > count;
+    if (has_next) candidates.resize(count);
+    // 空结果不返回 Placeholder：调用方以"无候选"判定该分段无效。
+
+    if (cache_eligible) {
+        CacheEntry entry;
+        entry.candidates = candidates;
+        entry.has_next = has_next;
+        cache_put(key, entry);
+    }
+    result.candidates = std::move(candidates);
+    result.has_next = has_next;
+    return result;
+}
+
 // 对应 getCandidates
 QueryResult DictManager::get_candidates(const std::string& query, int page) {
     check_db_changed();

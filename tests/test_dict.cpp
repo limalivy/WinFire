@@ -161,3 +161,81 @@ TEST_CASE(dict_prepend_refreshes_fingerprint) {
 
     std::remove((test_db_path() + ".cache.bin").c_str());
 }
+
+// ======================= 二三组词：精确单字查询 =======================
+
+static void seed_exact() {
+    build_test_db("test_dict_exact.sqlite", {
+        {"th", "我", "wb", "th"},
+        {"thk", "他", "wb", "thk"},   // th 的 3 码延伸单字（前缀但非精确 2 码）
+        {"kb", "们", "wb", "kb"},
+        {"thkb", "我们", "wb", "thkb"},  // 词：精确查询必须排除（length>1）
+        {"dh", "泉", "wb", "dh"},
+        {"dhg", "全", "wb", "dhg"},
+        {"q1", "甲", "wb", "q1"},
+        {"q2", "乙", "wb", "q2"},
+        {"q3", "丙", "wb", "q3"},
+        {"q4", "丁", "wb", "q4"},
+        {"q5", "戊", "wb", "q5"},
+        {"q6", "己", "wb", "q6"},
+        {"q7", "庚", "wb", "q7"},
+    });
+}
+
+TEST_CASE(dict_exact_code_chars_basic) {
+    seed_exact();
+    Config cfg;
+    cfg.db_path = "test_dict_exact.sqlite";
+    cfg.code_mode = CodeMode::Wubi;
+    cfg.candidate_count = 5;
+    DictManager dm(cfg);
+
+    // 精确 2 码：只命中 query=th 的单字「我」，不含 3 码的「他」和词「我们」
+    auto r2 = dm.get_exact_code_chars("th", 1);
+    CHECK_EQ(r2.candidates.size(), (size_t)1);
+    CHECK_STR_EQ(r2.candidates.front().text, "我");
+
+    // 精确 3 码：只命中 query=thk 的「他」
+    auto r3 = dm.get_exact_code_chars("thk", 1);
+    CHECK_EQ(r3.candidates.size(), (size_t)1);
+    CHECK_STR_EQ(r3.candidates.front().text, "他");
+
+    // 无精确命中：空结果且不返回 Placeholder
+    auto none = dm.get_exact_code_chars("zz", 1);
+    CHECK_EQ(none.candidates.size(), (size_t)0);
+    CHECK(!none.has_next);
+}
+
+TEST_CASE(dict_exact_code_chars_user_word_first) {
+    seed_exact();
+    Config cfg;
+    cfg.db_path = "test_dict_exact.sqlite";
+    cfg.code_mode = CodeMode::Wubi;
+    cfg.candidate_count = 5;
+    DictManager dm(cfg);
+
+    // 同码多字：插入单字用户词后，用户词（负 id）排在码表字之前
+    dm.prepend_candidate(Candidate("dh", "乙", CandidateType::User));
+    auto r = dm.get_exact_code_chars("dh", 1);
+    CHECK(r.candidates.size() >= 2);
+    CHECK_STR_EQ(r.candidates.front().text, "乙");
+    CHECK(r.candidates.front().type == CandidateType::User);
+}
+
+TEST_CASE(dict_exact_code_chars_pagination) {
+    seed_exact();
+    Config cfg;
+    cfg.db_path = "test_dict_exact.sqlite";
+    cfg.code_mode = CodeMode::Wubi;
+    cfg.candidate_count = 5;
+    DictManager dm(cfg);
+
+    // 用 update_user_dict 造 7 个同码用户单字（词必须单字才命中精确查询）
+    dm.update_user_dict("xx 甲 乙 丙 丁 戊 己 庚");
+    auto p1 = dm.get_exact_code_chars("xx", 1);
+    CHECK_EQ(p1.candidates.size(), (size_t)5);
+    CHECK(p1.has_next);
+    auto p2 = dm.get_exact_code_chars("xx", 2);
+    CHECK_EQ(p2.candidates.size(), (size_t)2);
+    CHECK(!p2.has_next);
+}

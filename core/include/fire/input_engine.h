@@ -1,12 +1,13 @@
 //
 //  input_engine.h — 对应 Fire/FireInputController.swift + Fire/Fire.swift
-//  16 段 handler 链 + 35/52/53 顶字状态机（平台无关）。
+//  17 段 handler 链 + 35/52/53 顶字状态机 + 二三组词/造词状态机（平台无关）。
 //
 #pragma once
 
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -92,6 +93,15 @@ private:
     bool wubi35_pending_fourth_ = false;
     bool wubi35_has_space_after_third_ = false;
 
+    // 二三组词造词状态（group23_active() 时有效）
+    bool group23_creating_ = false;      // 造词中（选字流程，或无候选时的回退态）
+    bool group23_manual_ = false;        // / 手动进入：不因普通候选出现而自动回落
+    bool group23_escape_hold_ = false;   // Esc 退出后暂停自动进入，编码变动后解除
+    std::vector<std::pair<std::string, std::string>> group23_picked_;  // 已选字 (段码, 字)
+    // 本次刷新中以「组合候选」身份存活的文本（被码表/用户词去重的不计入）。
+    // 上屏命中即视为隐式造词，自动存入用户词库。
+    std::set<std::string> group23_combo_texts_;
+
     std::string original_string_;
     int cur_page_ = 1;
 
@@ -118,6 +128,18 @@ private:
     std::optional<Candidate> wubi52_combo(const std::string& code);
     bool commit_wubi52_leading_pair_and_carry(const std::string& next_input);
 
+    // 二三组词辅助（纯五笔 + 顶字关闭 + 开关打开时激活）
+    bool group23_active() const;
+    std::string group23_remaining_code() const;  // 造词中尚未消费的编码
+    std::vector<Candidate> group23_segment_candidates();  // 造词候选（剩余编码前 2/3 码）
+    std::vector<Candidate> group23_combined_candidates(const std::string& code);  // 动态分段组词
+    void group23_enter_creating();               // 进入造词模式
+    void group23_exit_creating();                // 退出造词（回到普通输入，编码保留）
+    void group23_pick(const Candidate& candidate);  // 造词中选定一个字
+    void group23_finish();                       // 造词完成：保存用户词并上屏
+    // 组合候选上屏 = 隐式造词：自动存入用户词库（供 insert / 标点上屏两路复用）
+    void maybe_save_group23_combo_word(const Candidate& candidate);
+
     // ---- handlers（返回 optional<bool>：有值表示已决定是否消费；无值表示继续下一个 handler）----
     std::optional<bool> hotkey_handler(const KeyEvent& e);
     std::optional<bool> caps_lock_handler(const KeyEvent& e);
@@ -125,6 +147,7 @@ private:
     std::optional<bool> en_mode_handler(const KeyEvent& e);
     std::optional<bool> predictor_handler(const KeyEvent& e);
     std::optional<bool> page_key_handler(const KeyEvent& e);
+    std::optional<bool> group23_handler(const KeyEvent& e);
     std::optional<bool> delete_key_handler(const KeyEvent& e);
     std::optional<bool> wubi52_ding_handler(const KeyEvent& e);
     std::optional<bool> wubi53_ding_handler(const KeyEvent& e);

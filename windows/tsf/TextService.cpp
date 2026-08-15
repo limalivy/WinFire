@@ -487,6 +487,13 @@ STDMETHODIMP CFireTextService::OnTestKeyDown(ITfContext* /*pic*/, WPARAM wParam,
     // 而 OnKeyDown/OnKeyUp 仅在该键被 OnTest* 判定为 eat=TRUE 时才调用。
     // 裸 Shift 的 ShouldEat=FALSE → OnKeyDown 收不到，故必须在此记录状态。
     translator_.shiftChecker.OnKeyDown((UINT)wParam);
+    // 查字后台可用性恢复：记事本等宿主先调 OnTestKeyDown，若此处判定不吃键，
+    // OnKeyDown 不会被调用——只挂在 OnKeyDown 里的 TryRecover 将永远不执行，
+    // 造成「一次 IPC 超时后该宿主永远无法输入中文」（卡字）。故在此同样驱动自愈
+    //（1s 退避；恢复成功后本次按键即可正常吃键）。
+    if (dictService_ && !dictService_->IsAvailable()) {
+        dictService_->TryRecover();
+    }
     bool eat = ShouldEat(ev);
     *pfEaten = eat ? TRUE : FALSE;
     FIRE_LOG(L"[WinFire] OnTestKeyDown: eat=%d text='%hs'\n", eat ? 1 : 0, ev.text.c_str());

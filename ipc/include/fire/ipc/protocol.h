@@ -49,6 +49,8 @@ enum class MsgType : uint16_t {
     GetConfig          = 0x0C,  // 拉取全量 config + 数据文件路径（同步，config.exe/DLL 用）
     SetConfig          = 0x0D,  // 委托 dictd 写 config.json + 热重载（同步，config.exe 用）
     ReloadConfig       = 0x0E,  // 通知 dictd 从磁盘重读 config.json（异步，--reload-config 用）
+    ExactCodeQuery     = 0x0F,  // 二三组词：精确单字查询（同步，query = code 非前缀）
+    AddUserWord        = 0x10,  // 二三组词：造词持久化（异步 fire-and-forget，无响应帧）
     Error              = 0xFF,
 };
 
@@ -88,7 +90,7 @@ struct HelloResponse {
 std::vector<uint8_t> encode_hello_response(const HelloResponse& resp);
 HelloResponse decode_hello_response(Reader& r);
 
-// QueryCandidates / ReverseLookup 请求：str query, i32 page
+// QueryCandidates / ReverseLookup / ExactCodeQuery 请求：str query, i32 page
 struct QueryRequest {
     std::string query;
     int32_t page = 1;
@@ -214,6 +216,17 @@ struct ReloadConfigRequest {
 };
 std::vector<uint8_t> encode_reload_config_request(const ReloadConfigRequest& req);
 ReloadConfigRequest decode_reload_config_request(Reader& r);
+
+// AddUserWord 请求：二三组词造词完成后的持久化。dictd 写 sqlite 用户词
+// 并全量同步 user-dict.txt；已存在相同 (code, text) 时静默成功（去重）。
+// 注意：客户端走 SendAsync（fire-and-forget），dictd 端必须 needResponse=false、
+// 不回响应帧——否则孤儿响应会让后续同步请求整体错位一格（陈旧候选）。
+struct AddUserWordRequest {
+    std::string code;
+    std::string text;
+};
+std::vector<uint8_t> encode_add_user_word_request(const AddUserWordRequest& req);
+AddUserWordRequest decode_add_user_word_request(Reader& r);
 
 // Error 响应：i32 code, str message
 struct ErrorMessage {

@@ -47,6 +47,11 @@ public:
     // 对应 getReverseLookupCandidates(pinyin:page:)：` + 拼音反查形码
     QueryResult get_reverse_lookup_candidates(const std::string& pinyin, int page = 1);
 
+    // 二三组词：精确匹配某编码（query = code）的全体单字，供分段组词 / 造词选字。
+    // 与 get_candidates 的前缀 glob 不同，只命中码长恰等于 code 的单字；
+    // 空结果不返回 Placeholder（调用方以"无候选"判定分段无效）。
+    QueryResult get_exact_code_chars(const std::string& code, int page = 1);
+
     // 对应 rememberDynamicFrequency
     void remember_dynamic_frequency(const std::string& query, const Candidate& candidate);
 
@@ -136,6 +141,7 @@ private:
 
     std::string cache_key(const std::string& query) const;
     std::string statement_sql(bool use_pagination) const;
+    std::string exact_statement_sql() const;
     std::string query_like(const std::string& origin) const;
     bool should_apply_dynamic_frequency(const std::string& query) const;
     std::vector<Candidate> reorder_by_dynamic_frequency(

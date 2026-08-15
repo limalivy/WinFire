@@ -20,7 +20,10 @@
   （`Writer/Reader`，越界检查）。MsgType：`0x01` Hello、`0x02` QueryCandidates、`0x03`
   ReverseLookup、`0x04` RememberFreq、`0x05` SetCandidateFirst、`0x06` PrependCandidate、
   `0x07` GetUserCandidates、`0x08` RecordStat、`0x09` Reinit、`0x0A` SaveCache、
-  `0x0B` CacheValidate、`0xFF` Error。
+  `0x0B` CacheValidate、`0x0C` GetConfig、`0x0D` SetConfig、`0x0E` ReloadConfig、
+  `0x0F` ExactCodeQuery（二三组词精确单字查询，同步，复用 QueryRequest/QueryResult 编解码）、
+  `0x10` AddUserWord（二三组词造词持久化：dictd 写 sqlite 用户词 + 全量同步 user-dict.txt，
+  异步 fire-and-forget、无响应帧）、`0xFF` Error。
 - **传输**：命名管道 `\\.\pipe\WinFire_Dict_<会话id>`（`PIPE_TYPE_MESSAGE`），SDDL
   `D:(A;;GRGW;;;WD)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)` 放开 AppContainer + 低 IL 访问。
   server/client 均用 `FILE_FLAG_OVERLAPPED` 创建，所有读写走 overlapped + 超时。
