@@ -148,6 +148,13 @@ static void build_wb_py_dict() {
         cout << "create index fail: " << sqlite3_errmsg(db) << endl;
         exit(1);
     }
+    // 复合 (type, query) 索引：前缀查询走 (type=? AND query 范围)，AddUserWord 去重
+    // （type='user'）走 (type=?) 前缀。不要建 type 单列索引——它会让前缀查询的
+    // 计划劣化为扫全部 wb 行（~70ms/键）。老库由 dictd 运行时 ensure_runtime_indexes
+    // 幂等补建并迁移。
+    sqlite3_exec(db,
+                "create index if not exists wb_py_dict_type_query_index on wb_py_dict(type, query)",
+                nullptr, nullptr, nullptr);
     // 合并完成，删除仅供合并用的中间表 wb_dict / py_dict 并回收空间。
     // 运行时（dict_manager / dictd / engine）只查 wb_py_dict，从不读这两张表，
     // 保留它们会让 db 无谓增大约 6.7MB（46%）。

@@ -71,8 +71,8 @@ enterKey -> spaceKey -> punctuation
 ### 2.5 词库 DictManager
 - `wb_py_dict(id, wbcode, text, type, query)`，`query glob :queryLike` 前缀匹配（`PRAGMA case_sensitive_like=ON`）。
 - 1-3 码首屏结果走 LRU 缓存（countLimit=5000，`list<pair> + map<iterator>` 实现，O(1) 提升/淘汰）。
-- 内存 LRU 支持持久化快照：构造时从 `query_cache.bin` 加载上次会话积累，析构时全量写回（`SaveCacheStore`/`LoadCacheStore`）；数据库变更时整体删除（`clear_query_cache` 收口）。
-- 每次 `clear_query_cache()` 递增 `user_cache_generation_` 代次，供 dictd 纳入 CacheValidate token 计算，DLL 据此失效本地缓存。
+- 内存 LRU 支持持久化快照：构造时从 `query_cache.bin` 加载上次会话积累，析构时全量写回（`SaveCacheStore`/`LoadCacheStore`）；批量变更（reinit/用户词导入）经 `clear_query_cache` 整体失效，单条造词/置首（`prepend_candidate`）经 `invalidate_cache_for_code` 只定向失效该码及其前缀，保住其余预热缓存。
+- 每次 `clear_query_cache()` / `invalidate_cache_for_code()` 递增 `user_cache_generation_` 代次，供 dictd 纳入 CacheValidate token 计算，DLL 据此失效本地缓存。
 - `query.count >= 4` 时应用动态调频（把记忆的首选提到第一位）。
 - 反引号 + 拼音反查形码；`;` 前缀临时英文占位候选。
 

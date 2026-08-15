@@ -131,16 +131,15 @@ void DictIpcProxy::ValidateCache() {
 
 fire::QueryResult DictIpcProxy::GetCandidates(const std::string& query, int page) {
 #ifdef FIRE_DEBUG
-    ULONGLONG t0 = GetTickCount64();  // 耗时统计基准（仅 Debug，Release 零开销）
+    const double t0 = FirePerfMs();  // 耗时统计基准（仅 Debug，Release 零开销）
 #endif
     // 本地 LRU 命中：直接返回，0 次 IPC 往返。仅 dll_cache_enabled_ 时启用。
     if (dll_cache_enabled_) {
         DllCacheKey key{query, page};
         fire::QueryResult cached;
         if (dll_cache_get(key, cached)) {
-            FIRE_LOG(L"[WinFire] GetCandidates: HIT cache q='%hs' page=%d took=%lums results=%zu\n",
-                     query.c_str(), page,
-                     (unsigned long)(GetTickCount64() - t0), cached.candidates.size());
+            FIRE_LOG(L"[WinFire] GetCandidates: HIT cache q='%hs' page=%d took=%.3fms results=%zu\n",
+                     query.c_str(), page, FirePerfMs() - t0, cached.candidates.size());
             return cached;
         }
     }
@@ -154,9 +153,8 @@ fire::QueryResult DictIpcProxy::GetCandidates(const std::string& query, int page
                              respPayload, kSyncTimeoutMs)) {
         bool wasAvail = available_;
         available_ = false;
-        FIRE_LOG(L"[WinFire] GetCandidates: FAIL q='%hs' available_=%d->false took=%lums\n",
-                 query.c_str(), wasAvail ? 1 : 0,
-                 (unsigned long)(GetTickCount64() - t0));
+        FIRE_LOG(L"[WinFire] GetCandidates: FAIL q='%hs' available_=%d->false took=%.3fms\n",
+                 query.c_str(), wasAvail ? 1 : 0, FirePerfMs() - t0);
         return {};
     }
     bool wasAvail = available_;
@@ -167,9 +165,8 @@ fire::QueryResult DictIpcProxy::GetCandidates(const std::string& query, int page
         FIRE_LOG(L"[WinFire] GetCandidates: RECOVERED available_ false->true, q='%hs' results=%zu\n",
                  query.c_str(), result.candidates.size());
     }
-    FIRE_LOG(L"[WinFire] GetCandidates: MISS cache q='%hs' page=%d took=%lums results=%zu\n",
-             query.c_str(), page,
-             (unsigned long)(GetTickCount64() - t0), result.candidates.size());
+    FIRE_LOG(L"[WinFire] GetCandidates: MISS cache q='%hs' page=%d took=%.3fms results=%zu\n",
+             query.c_str(), page, FirePerfMs() - t0, result.candidates.size());
     // IPC 成功且缓存启用：填入本地 LRU 供下次命中。
     if (dll_cache_enabled_ && respType == MsgType::QueryCandidates) {
         dll_cache_put(DllCacheKey{query, page}, result);
@@ -195,6 +192,9 @@ fire::QueryResult DictIpcProxy::GetReverseLookup(const std::string& pinyin, int 
 }
 
 fire::QueryResult DictIpcProxy::GetExactCodeChars(const std::string& code, int page) {
+#ifdef FIRE_DEBUG
+    const double t0 = FirePerfMs();  // 二三组词热路径：每键最多数十次精确查询
+#endif
     // 本地 LRU：query 加 "e|" 前缀与前缀查询区分（同串两种语义）。
     // 二三组词每键会对多个 2/3 码子串做精确查询，命中缓存可省大量 IPC 往返。
     std::string cache_query = "e|" + code;
@@ -202,8 +202,8 @@ fire::QueryResult DictIpcProxy::GetExactCodeChars(const std::string& code, int p
         DllCacheKey key{cache_query, page};
         fire::QueryResult cached;
         if (dll_cache_get(key, cached)) {
-            FIRE_LOG(L"[WinFire] GetExactCodeChars: HIT cache q='%hs' results=%zu\n",
-                     code.c_str(), cached.candidates.size());
+            FIRE_LOG(L"[WinFire] GetExactCodeChars: HIT cache q='%hs' results=%zu took=%.3fms\n",
+                     code.c_str(), cached.candidates.size(), FirePerfMs() - t0);
             return cached;
         }
     }
@@ -215,12 +215,16 @@ fire::QueryResult DictIpcProxy::GetExactCodeChars(const std::string& code, int p
     if (!client_.SendRequest(MsgType::ExactCodeQuery, encode_query_request(req), respType,
                              respPayload, kSyncTimeoutMs)) {
         available_ = false;
+        FIRE_LOG(L"[WinFire] GetExactCodeChars: FAIL q='%hs' took=%.3fms (timeout=%lums)\n",
+                 code.c_str(), FirePerfMs() - t0, (unsigned long)kSyncTimeoutMs);
         return {};
     }
     available_ = true;
     if (respType != MsgType::ExactCodeQuery) return {};
     Reader r(respPayload);
     fire::QueryResult result = decode_query_result(r);
+    FIRE_LOG(L"[WinFire] GetExactCodeChars: MISS cache q='%hs' results=%zu took=%.3fms\n",
+             code.c_str(), result.candidates.size(), FirePerfMs() - t0);
     if (dll_cache_enabled_) {
         dll_cache_put(DllCacheKey{cache_query, page}, result);
     }
@@ -237,8 +241,12 @@ bool DictIpcProxy::SaveUserWord(const std::string& code, const std::string& text
     AddUserWordRequest req;
     req.code = code;
     req.text = text;
+#ifdef FIRE_DEBUG
+    const double t0 = FirePerfMs();  // SendAsync 写帧在管道满时可阻塞至 20ms 超时
+#endif
     bool queued = client_.SendAsync(MsgType::AddUserWord, encode_add_user_word_request(req));
-    FIRE_LOG(L"[WinFire] SaveUserWord: code='%hs' queued=%d\n", code.c_str(), queued ? 1 : 0);
+    FIRE_LOG(L"[WinFire] SaveUserWord: code='%hs' queued=%d send=%.3fms\n",
+             code.c_str(), queued ? 1 : 0, FirePerfMs() - t0);
     return queued;
 }
 
@@ -247,7 +255,12 @@ void DictIpcProxy::RememberDynamicFrequency(const std::string& query,
     FreqRequest req;
     req.query = query;
     req.candidate = candidate;
+#ifdef FIRE_DEBUG
+    const double t0 = FirePerfMs();  // 每次上屏必发；管道满时写帧可阻塞
+#endif
     client_.SendAsync(MsgType::RememberFreq, encode_freq_request(req));
+    FIRE_LOG(L"[WinFire] RememberDynamicFrequency: q='%hs' send=%.3fms\n",
+             query.c_str(), FirePerfMs() - t0);
 }
 
 void DictIpcProxy::SetCandidateToFirst(const std::string& query, const fire::Candidate& candidate) {
@@ -298,7 +311,11 @@ void DictIpcProxy::RecordCandidate(const fire::Candidate& candidate, const std::
     req.hanzi_parts = hanzi_parts;
     req.enable_stats = enable_stats;
     req.enable_hanzi = enable_hanzi;
+#ifdef FIRE_DEBUG
+    const double t0 = FirePerfMs();  // 每次上屏必发；管道满时写帧可阻塞
+#endif
     client_.SendAsync(MsgType::RecordStat, encode_record_stat(req));
+    FIRE_LOG(L"[WinFire] RecordCandidate: send=%.3fms\n", FirePerfMs() - t0);
 }
 
 void DictIpcProxy::SaveCache(const std::string& app_id) {

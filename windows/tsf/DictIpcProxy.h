@@ -90,7 +90,12 @@ private:
     ULONGLONG lastRecoverTick_ = 0;
     static constexpr DWORD kRecoverBackoffMs = 1000;
 
-    static constexpr DWORD kSyncTimeoutMs = 20;  // 设计 §5.5：同步 20ms 超时
+    // 同步 IPC 超时。实测（2026-08 日志）：52MB 码表冷页缓存下，未预热过的单码
+    // 前缀首查（glob 前缀 + group by text 聚合排序）需 31~36ms，20ms 预算会误杀
+    // 合法慢查询 → 读超时 → available_=false → 候选丢失，直到下一键 TryRecover
+    // 才恢复（表现为「偶尔卡一下」）。放宽到 100ms 覆盖慢盘冷查询；dictd 真挂时
+    // 最多阻塞一拍后走既有断线恢复路径，好于 20ms 误杀。
+    static constexpr DWORD kSyncTimeoutMs = 100;
 
     // ---- DLL 本地候选缓存（仅 allow_dll_cache=true 时启用）----
     // dictd 在 CacheValidate 响应里裁决是否允许（开启动态调频时禁止，因候选顺序会变）。

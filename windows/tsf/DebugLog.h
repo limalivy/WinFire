@@ -9,6 +9,9 @@
 //  开启日志：在 Debug 配置编译选项中定义 FIRE_DEBUG 宏（已在 fire_tsf.vcxproj 中配置）。
 //  Release 配置下所有日志调用编译为空指令，零开销。
 //
+//  耗时统计：FirePerfMs()（QPC，微秒精度）；core 内核日志经 fire/perf_log.h
+//  注入 FirePerfSinkUtf8 转发到这里，日志行带 [perf] 前缀。
+//
 //  日志文件路径（固定）：
 //    %LOCALAPPDATA%\WinFire\logs\fire_tsf_<pid>.log
 //  按进程 ID 分文件，避免多进程同时写入冲突；每次写后立即 fflush+fclose，
@@ -31,6 +34,22 @@
 #include "Version.h"  // FIRE_VER_STRING（构建期从 VERSION 生成）
 
 namespace firewin {
+
+// ---- [perf] 耗时统计专用 ----
+// QPC 高精度计时：GetTickCount64 粒度 ~15ms，测不出 1-2ms 级的 IPC/SQL 耗时。
+// 返回毫秒（double，微秒精度），两次调用相减即为耗时。
+// 定义在 FIRE_DEBUG 条件编译外：普通代码中的计时语句（非 FIRE_LOG 宏参数）
+// Release 下也需可编译（不调用即零成本）。
+inline double FirePerfMs() {
+    static LARGE_INTEGER freq = [] {
+        LARGE_INTEGER f = {};
+        QueryPerformanceFrequency(&f);
+        return f;
+    }();
+    LARGE_INTEGER c = {};
+    QueryPerformanceCounter(&c);
+    return static_cast<double>(c.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+}
 
 #ifdef FIRE_DEBUG
 
@@ -93,6 +112,14 @@ inline DWORD FireLogTid() {
     return GetCurrentThreadId();
 }
 
+// core 内核 perf 日志 sink（fire/perf_log.h 注入用）：UTF-8 → 宽字符，加 [perf]
+// 前缀转发到 FireLogV。Release 下为空操作（见文件末尾的降级版本）。
+#ifdef FIRE_DEBUG
+inline void FirePerfSinkUtf8(const char* msg) {
+    FireLogV(L"[perf] %hs\n", msg);
+}
+#endif
+
 // 诊断横幅：打印 WinFire 版本号 + 宿主 exe 路径与文件版本 + PID。
 // 供 DbgView 在会话开头识别运行环境（哪个宿主、哪个版本）。
 inline void FireLogDiagBanner() {
@@ -146,11 +173,13 @@ inline void FireLogDiagBannerOnce() {
 
 #endif // FIRE_DEBUG
 
-// Release 模式下 FireLogSetFsReady / FireLogDiagBannerOnce 为空操作，便于
-// TextService::Activate/Deactivate 无条件调用，避免业务代码用 #ifdef 包裹
+// Release 模式下 FireLogSetFsReady / FireLogDiagBannerOnce / FirePerfSinkUtf8
+// 为空操作，便于 TextService::Activate/Deactivate/InitEngine 无条件调用，
+// 避免业务代码用 #ifdef 包裹
 #ifndef FIRE_DEBUG
 inline void FireLogSetFsReady(bool) {}
 inline void FireLogDiagBannerOnce() {}
+inline void FirePerfSinkUtf8(const char*) {}
 #endif
 
 }  // namespace firewin

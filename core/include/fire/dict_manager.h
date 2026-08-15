@@ -37,6 +37,11 @@ public:
     void close();
     bool is_open() const { return db_ != nullptr; }
 
+    // 运行时补建索引（幂等）：建复合 (type, query) 索引并迁移掉旧版单列 type 索引
+    //（后者会让前缀查询劣化为全 wb 行扫描，见实现注释）。持有 db 写权限、
+    // 已存在则秒过；一次性数百 ms，由 dictd 后台预热线程在空闲时调用。
+    void ensure_runtime_indexes();
+
     // 候选结果变更代次（每次 clear_query_cache 递增）。供 dictd 纳入 CacheValidate
     // token 计算，DLL 据此失效本地缓存。
     uint64_t user_cache_generation() const { return user_cache_generation_; }
@@ -108,10 +113,10 @@ private:
     std::unordered_map<std::string, CacheList::iterator> cache_map_;
     static constexpr size_t kCacheLimit = 5000;
 
-    // 候选结果变更代次：每次 clear_query_cache() 递增。clear_query_cache 是所有
-    // 「会让候选结果变化」路径（reinit/prepend_candidate/prepend_candidates/
-    // update_user_dict）的唯一收口，故此代次覆盖 db 重建 + 用户词改动。
-    // dictd 在 CacheValidate 响应里把它纳入 token，DLL 据此失效本地缓存。
+    // 候选结果变更代次：每次 clear_query_cache() / invalidate_cache_for_code()
+    // 递增。全清收口覆盖 db 重建与用户词批量导入（reinit/prepend_candidates/
+    // update_user_dict）；单条 prepend 走定向失效（保住其余 LRU 热度）但代次
+    // 同样递增。dictd 在 CacheValidate 响应里把它纳入 token，DLL 据此失效本地缓存。
     uint64_t user_cache_generation_ = 0;
 
     // 热路径查询语句缓存：以完整 SQL 文本为 key 复用已编译的 sqlite3_stmt*，
@@ -125,6 +130,12 @@ private:
 
     void prepare_statement();
     void clear_query_cache();
+    // 定向失效：只删「查询串是 code 前缀（或相等）」的缓存条目，保留其余 LRU。
+    // 新用户词只影响自身码及其前缀的查询结果；造词/置首走此路径而非全清，
+    // 避免每次造词把预热好的单码首屏缓存全部打回冷查询（15~32ms/键）。
+    // 代次仍递增（DLL 端缓存失效语义不变）；快照文件不动——载入侧的 db 指纹
+    // 校验会因 mtime 变化整体拒绝过期快照，内存剔除即正确。
+    void invalidate_cache_for_code(const std::string& code);
     void cache_put(const std::string& key, const CacheEntry& entry);
     bool cache_get(const std::string& key, CacheEntry& out);
 
@@ -135,8 +146,8 @@ private:
     void check_db_changed();
     // 读取 db 文件当前 mtime/size，刷新 last_db_mtime_ 与持久化指纹
     // (db_fingerprint_mtime_/db_fingerprint_size_)。所有改库路径（ctor/reinit/
-    // prepend/update_user_dict，经 clear_query_cache 收口）写库后必须调用，
-    // 否则 SaveCacheStore 会写入过期指纹，下次冷启动整体丢弃缓存。
+    // prepend/update_user_dict，经 clear_query_cache 或 invalidate_cache_for_code
+    // 收口）写库后必须调用，否则 SaveCacheStore 会写入过期指纹，下次冷启动整体丢弃缓存。
     void refresh_db_fingerprint();
 
     std::string cache_key(const std::string& query) const;

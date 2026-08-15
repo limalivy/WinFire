@@ -96,6 +96,23 @@ void DictManager::reinit() {
     refresh_db_fingerprint();
 }
 
+void DictManager::ensure_runtime_indexes() {
+    if (!db_) return;
+    // 索引选型（实测 2026-08，57.6 万行 / 52MB 库）：
+    // - 无 type 相关索引时，AddUserWord 去重（type='user'）是全表扫描（冷页数百 ms，
+    //   且全程持锁阻塞所有客户端查询）。
+    // - type 单列索引会让前缀查询的查询计划劣化为「type=? 扫全部 wb 行」（~70ms/键，
+    //   与前缀选择性无关），比无索引时更糟——优化器估计 type 选择性优于 glob 范围。
+    // - 复合索引 (type, query) 两头兼顾：前缀查询走 (type=? AND query 范围)——
+    //   bijkj* 70ms→0.09ms、tp* →~5ms；type='user' 查询走 (type=?) 前缀——0.1ms。
+    // if not exists 幂等；建索引改写 db 文件 → mtime 变化 → 下次查询 check_db_changed
+    // 会 reinit 一次（无害）。drop 旧单列索引是对 0.1.51 版的迁移（那版建过它）。
+    sqlite3_exec(db_, "drop index if exists wb_py_dict_type_index", nullptr, nullptr, nullptr);
+    sqlite3_exec(db_,
+                 "create index if not exists wb_py_dict_type_query_index on wb_py_dict(type, query)",
+                 nullptr, nullptr, nullptr);
+}
+
 void DictManager::close() {
     if (db_) {
         // 关闭数据库前必须先 finalize 所有缓存语句，否则 sqlite3_close_v2 会因
@@ -166,6 +183,34 @@ void DictManager::clear_query_cache() {
     // 写库后（prepend/update_user_dict 等）db 文件 mtime/size 已变，必须刷新指纹，
     // 否则后续 SnapshotCacheStore 会把过期指纹写进快照，下次冷启动整体丢弃。
     // close() 路径此刻 db_ 已置空，refresh 内部 db_ 守卫自动跳过（库即将关闭，无需刷新）。
+    refresh_db_fingerprint();
+}
+
+void DictManager::invalidate_cache_for_code(const std::string& code) {
+    if (code.empty()) {
+        clear_query_cache();
+        return;
+    }
+    ++user_cache_generation_;  // 候选已变，DLL 端缓存仍需整体失效语义
+    // key 形如 "query|mode|count|wi" 或 "exact|query|mode|count|wi"（query 为纯编码，
+    // 不含 '|'）。新词 code 只会出现在「q 是 code 前缀或相等」的前缀查询结果里；
+    // exact| 键按前缀放宽失效（多删无害，量级极小）。其余条目保持有效。
+    for (auto it = cache_map_.begin(); it != cache_map_.end();) {
+        const std::string& key = it->first;
+        size_t b = (key.rfind("exact|", 0) == 0) ? 6 : 0;
+        size_t e = key.find('|', b);
+        size_t qlen = (e == std::string::npos) ? (key.size() - b) : (e - b);
+        bool affected = (qlen <= code.size()) &&
+                        (code.compare(0, qlen, key, b, qlen) == 0);
+        if (affected) {
+            cache_lru_.erase(it->second);
+            it = cache_map_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    // 与 clear_query_cache 同理：写库后 mtime/size 已变，刷新指纹，既防
+    // check_db_changed 误判 reinit，也防后续 SaveCacheStore 写入过期指纹。
     refresh_db_fingerprint();
 }
 
@@ -590,7 +635,10 @@ bool DictManager::prepend_candidate(const Candidate& candidate) {
                           SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) == SQLITE_DONE) {
             ok = true;
-            clear_query_cache();
+            // 定向失效（见 invalidate_cache_for_code）：新词只影响自身码及其前缀，
+            // 不再全清——造词后其余首屏缓存保持热态（二三组词每次组合上屏都会
+            // 触发本路径，全清会让后续单码查询逐个变冷 15~32ms）。
+            invalidate_cache_for_code(candidate.code);
         }
     }
     sqlite3_finalize(stmt);

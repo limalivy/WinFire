@@ -184,8 +184,13 @@ void TsfInputClient::set_marked_text(const std::string& utf8) {
         return;
     }
     FIRE_LOG(L"[WinFire] set_marked_text: '%hs'\n", utf8.c_str());
+#ifdef FIRE_DEBUG
+    const double perfT0 = FirePerfMs();  // [perf] TSF 组字区更新耗时（每键热路径）
+#endif
     std::wstring w = KeyEventTranslator::Utf8ToUtf16(utf8);
     SetCompositionText(w);
+    FIRE_LOG(L"[perf] set_marked_text: '%hs' total=%.3fms\n",
+             utf8.c_str(), FirePerfMs() - perfT0);
 }
 
 void TsfInputClient::clear_marked_text() {

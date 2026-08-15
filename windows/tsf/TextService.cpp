@@ -7,6 +7,7 @@
 #include "LangBarButton.h"
 #include "../candidate_window/CandidateWindow.h"
 #include "../config/ConfigStore.h"
+#include "fire/perf_log.h"
 
 #include <shlobj.h>
 #include <new>
@@ -205,6 +206,9 @@ void CFireTextService::InitEngine() {
     }
 
     FIRE_LOG(L"[WinFire] InitEngine: creating InputEngine\n");
+    // 内核耗时日志注入：core 平台无关，经 sink 转发到 FIRE_LOG（Debug 落盘 /
+    // Release 空操作）。见 fire/perf_log.h。
+    fire::set_perf_log_fn(&firewin::FirePerfSinkUtf8);
     engine_ = std::make_unique<fire::InputEngine>(config_, *dictService_, inputClient_);
     FIRE_LOG(L"[WinFire] InitEngine: InputEngine created OK\n");
 
@@ -478,6 +482,9 @@ STDMETHODIMP CFireTextService::OnTestKeyDown(ITfContext* /*pic*/, WPARAM wParam,
                                              BOOL* pfEaten) {
     FIRE_LOG(L"[WinFire] OnTestKeyDown: wParam=0x%lX [tid=%lu]\n",
              (unsigned long)wParam, GetCurrentThreadId());
+#ifdef FIRE_DEBUG
+    const double perfT0 = FirePerfMs();  // TryRecover 可能阻塞 20ms（握手超时），计入
+#endif
     BYTE kb[256];
     GetKeyboardState(kb);
     UINT scan = (UINT)((lParam >> 16) & 0xFF);
@@ -496,6 +503,8 @@ STDMETHODIMP CFireTextService::OnTestKeyDown(ITfContext* /*pic*/, WPARAM wParam,
     }
     bool eat = ShouldEat(ev);
     *pfEaten = eat ? TRUE : FALSE;
+    FIRE_LOG(L"[perf] OnTestKeyDown: vk=0x%lX eat=%d total=%.3fms\n",
+             (unsigned long)wParam, eat ? 1 : 0, FirePerfMs() - perfT0);
     FIRE_LOG(L"[WinFire] OnTestKeyDown: eat=%d text='%hs'\n", eat ? 1 : 0, ev.text.c_str());
     return S_OK;
 }
@@ -526,6 +535,9 @@ STDMETHODIMP CFireTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM 
                                          BOOL* pfEaten) {
     FIRE_LOG(L"[WinFire] OnKeyDown: wParam=0x%lX pic=%p [tid=%lu]\n",
              (unsigned long)wParam, (void*)pic, GetCurrentThreadId());
+#ifdef FIRE_DEBUG
+    const double perfT0 = FirePerfMs();  // [perf] 按键总耗时基准（Release 零开销）
+#endif
 
     // 配置热加载（兜底）：用户长时间不切应用连续打字期间，外部脚本改 config 的兜底。
     // 主路径在 OnSetFocus(appChanged) —— config.exe 改完设置切回应用即实时同步。
@@ -559,11 +571,18 @@ STDMETHODIMP CFireTextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM 
 
     if (!ShouldEat(ev)) {
         *pfEaten = FALSE;
+        FIRE_LOG(L"[perf] OnKeyDown: vk=0x%lX passthrough total=%.3fms\n",
+                 (unsigned long)wParam, FirePerfMs() - perfT0);
         FIRE_LOG(L"[WinFire] OnKeyDown: not eaten (ShouldEat=false)\n");
         return S_OK;
     }
     bool eaten = ProcessKeyInEditSession(pic, ev);
     *pfEaten = eaten ? TRUE : FALSE;
+    // 50ms 阈值：超过即人手可感的掉键/卡顿，日志里一眼定位（含 handle_key 全部
+    // IPC 与候选窗渲染；内核细分见 [perf] core handle_key 行）。
+    FIRE_LOG(L"[perf] OnKeyDown: vk=0x%lX eaten=%d total=%.3fms%s\n",
+             (unsigned long)wParam, eaten ? 1 : 0, FirePerfMs() - perfT0,
+             (FirePerfMs() - perfT0) > 50.0 ? L" <== SLOW(>50ms)" : L"");
     FIRE_LOG(L"[WinFire] OnKeyDown: eaten=%d\n", eaten ? 1 : 0);
     return S_OK;
 }

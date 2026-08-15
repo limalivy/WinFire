@@ -188,6 +188,36 @@ bool DictServer::Init() {
     bool ok = dict_ && dict_->is_open();
     DLOG(L"Init: DONE total=%lu ms dict_open=%d\n",
          (unsigned long)(GetTickCount64() - t0), ok ? 1 : 0);
+
+    // ---- 后台预热（不阻塞 Init 返回）----
+    // 实测（2026-08 卡顿日志）：52MB 码表冷页缓存下，每个首次查到的单码前缀首查
+    // 要 31~36ms（mmap 缺页 + group by text 聚合排序），会击穿 DLL 同步超时，表现为
+    // 「打个新字母偶尔卡一下、候选丢一次」。Init 完成后在后台把 26 个单码首屏
+    // 逐个查一遍：结果灌进内存 LRU，同时把对应库页带进 OS 页缓存，使真实按键
+    // 几乎总是 LRU/热页命中。
+    // 节奏：先补 type 索引（老库一次性数百 ms），随后持锁查单个、查完歇 2ms——
+    // 任何按键至多排在一个预热查询（~30ms）之后，不会连续长时间占锁。
+    if (ok) {
+        std::thread([this]() {
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                if (dict_ && dict_->is_open()) dict_->ensure_runtime_indexes();
+            }
+            ULONGLONG tWarm = GetTickCount64();
+            int warmed = 0;
+            for (const char* p = "abcdefghijklmnopqrstuvwxyz"; *p; ++p) {
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    if (!dict_ || !dict_->is_open()) break;  // 中途 reinit/关闭则放弃
+                    dict_->get_candidates(std::string(1, *p), 1);
+                }
+                ++warmed;
+                Sleep(2);
+            }
+            DLOG(L"Init: warmup done: %d single-code first pages in %lu ms\n",
+                 warmed, (unsigned long)(GetTickCount64() - tWarm));
+        }).detach();
+    }
     return ok;
 }
 
@@ -237,10 +267,53 @@ uint64_t DictServer::ComputeDictToken() {
     return fire::query_cache_store::Fnv1a64(buf);
 }
 
+// [perf] 请求类型名（日志可读性；仅 Debug 使用）。
+#ifdef FIRE_DEBUG
+const wchar_t* MsgTypeName(fire::ipc::MsgType t) {
+    using namespace fire::ipc;
+    switch (t) {
+        case MsgType::Hello:             return L"Hello";
+        case MsgType::QueryCandidates:   return L"QueryCandidates";
+        case MsgType::ReverseLookup:     return L"ReverseLookup";
+        case MsgType::RememberFreq:      return L"RememberFreq";
+        case MsgType::SetCandidateFirst: return L"SetCandidateFirst";
+        case MsgType::PrependCandidate:  return L"PrependCandidate";
+        case MsgType::GetUserCandidates: return L"GetUserCandidates";
+        case MsgType::RecordStat:        return L"RecordStat";
+        case MsgType::Reinit:            return L"Reinit";
+        case MsgType::SaveCache:         return L"SaveCache";
+        case MsgType::CacheValidate:     return L"CacheValidate";
+        case MsgType::GetConfig:         return L"GetConfig";
+        case MsgType::SetConfig:         return L"SetConfig";
+        case MsgType::ReloadConfig:      return L"ReloadConfig";
+        case MsgType::ExactCodeQuery:    return L"ExactCodeQuery";
+        case MsgType::AddUserWord:       return L"AddUserWord";
+        default:                         return L"Unknown";
+    }
+}
+#endif
+
+// [perf] 全类型统一总耗时包装：覆盖全部请求（含锁等待——HandleRequestImpl 在锁内
+// 执行，排队时间计入 total）。二三组词开启后 ExactCodeQuery×N / AddUserWord /
+// RecordStat 等会在同一把锁上排队，卡顿排查靠这一行定位「哪类请求慢 / 是否排队」。
 fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
                                              const std::vector<uint8_t>& payload,
                                              std::vector<uint8_t>& responsePayload,
                                              bool& needResponse) {
+#ifdef FIRE_DEBUG
+    const double t0 = DictPerfMs();
+#endif
+    const fire::ipc::MsgType resp =
+        HandleRequestImpl(type, payload, responsePayload, needResponse);
+    DLOG(L"[perf] req %s done total=%.3fms need_resp=%d\n",
+         MsgTypeName(type), DictPerfMs() - t0, needResponse ? 1 : 0);
+    return resp;
+}
+
+fire::ipc::MsgType DictServer::HandleRequestImpl(fire::ipc::MsgType type,
+                                                 const std::vector<uint8_t>& payload,
+                                                 std::vector<uint8_t>& responsePayload,
+                                                 bool& needResponse) {
     using namespace fire::ipc;
     needResponse = false;
     Reader r(payload);
@@ -251,9 +324,9 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
     std::lock_guard<std::mutex> lock(mu_);
     ULONGLONG lockWait = GetTickCount64() - tReq;
     bool dictReady = dict_ && dict_->is_open();
-    // 只对热路径（Hello/Query/ReverseLookup）打详细日志，避免异步消息刷屏。
+    // 只对热路径（Hello/Query/ReverseLookup/ExactCodeQuery）打详细日志，避免异步消息刷屏。
     bool hotPath = (type == MsgType::Hello || type == MsgType::QueryCandidates ||
-                    type == MsgType::ReverseLookup);
+                    type == MsgType::ReverseLookup || type == MsgType::ExactCodeQuery);
     if (hotPath) {
         DLOG(L"HandleRequest: type=%u lock_wait=%lums dict_ready=%d\n",
              (unsigned)type, (unsigned long)lockWait, dictReady ? 1 : 0);
@@ -296,12 +369,18 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
         }
         case MsgType::RememberFreq: {
             FreqRequest req = decode_freq_request(r);
+            double tF = DictPerfMs();
             if (dict_ && r.ok()) dict_->remember_dynamic_frequency(req.query, req.candidate);
+            DLOG(L"[perf] RememberFreq q='%hs' sql=%.3fms\n",
+                 req.query.c_str(), DictPerfMs() - tF);
             return MsgType::RememberFreq;  // 异步，无响应
         }
         case MsgType::SetCandidateFirst: {
             FreqRequest req = decode_freq_request(r);
+            double tF = DictPerfMs();
             if (dict_ && r.ok()) dict_->set_candidate_to_first(req.query, req.candidate);
+            DLOG(L"[perf] SetCandidateFirst q='%hs' sql=%.3fms\n",
+                 req.query.c_str(), DictPerfMs() - tF);
             return MsgType::SetCandidateFirst;  // 异步，无响应
         }
         case MsgType::PrependCandidate: {
@@ -326,10 +405,13 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
             // 进程，能读真实 config.json，故用后台 config 覆盖客户端值，保证统计开关一致。
             bool enableStats = config_.enable_statistics;
             bool enableHanzi = config_.enable_hanzi_frequency_statistics;
+            double tS = DictPerfMs();
             if (stats_ && stats_->is_open() && r.ok()) {
                 stats_->record_candidate(req.candidate, req.app_id, req.hanzi_parts,
                                          enableStats, enableHanzi);
             }
+            DLOG(L"[perf] RecordStat app='%hs' sql=%.3fms\n",
+                 req.app_id.c_str(), DictPerfMs() - tS);
             return MsgType::RecordStat;  // 异步，无响应
         }
         case MsgType::Reinit: {
@@ -453,8 +535,12 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
         case MsgType::ExactCodeQuery: {
             // 二三组词：精确单字查询（query = code，非前缀 glob），供分段组词/造词选字。
             QueryRequest req = decode_query_request(r);
+            double tQ = DictPerfMs();
             fire::QueryResult result;
             if (dict_) result = dict_->get_exact_code_chars(req.query, req.page);
+            DLOG(L"[perf] ExactCodeQuery q='%hs' page=%d results=%zu sql=%.3fms\n",
+                 req.query.c_str(), req.page, result.candidates.size(),
+                 DictPerfMs() - tQ);
             responsePayload = encode_query_result(result);
             needResponse = true;
             return MsgType::ExactCodeQuery;
@@ -465,6 +551,9 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
             AddUserWordRequest req = decode_add_user_word_request(r);
             bool ok = false;
             if (dict_ && r.ok() && !req.code.empty() && !req.text.empty()) {
+                // [perf] 细分计时：去重扫描 / 写库 / 重写 txt 均在锁内执行，
+                // 慢会阻塞所有客户端的后续查询（卡顿主嫌疑点）。
+                double tA = DictPerfMs();
                 bool exists = false;
                 for (const auto& c : dict_->get_user_candidates()) {
                     if (c.code == req.code && c.text == req.text) {
@@ -472,19 +561,26 @@ fire::ipc::MsgType DictServer::HandleRequest(fire::ipc::MsgType type,
                         break;
                     }
                 }
+                const double scanMs = DictPerfMs() - tA;
+                double tP = DictPerfMs();
                 if (exists) {
                     ok = true;  // 去重：已存在视为成功
                 } else {
                     ok = dict_->prepend_candidate(
                         fire::Candidate(req.code, req.text, fire::CandidateType::User));
                 }
+                const double prependMs = DictPerfMs() - tP;
+                double writeMs = 0;
                 if (ok) {
+                    double tW = DictPerfMs();
                     std::ofstream f(firecfg::GetUserDictPath(),
                                     std::ios::binary | std::ios::trunc);
                     f << dict_->get_user_dict_content();
                     ok = f.good();
+                    writeMs = DictPerfMs() - tW;
                 }
-                DLOG(L"AddUserWord: code='%hs' ok=%d\n", req.code.c_str(), ok ? 1 : 0);
+                DLOG(L"[perf] AddUserWord code='%hs' dedup_scan=%.3fms prepend=%.3fms write_txt=%.3fms ok=%d\n",
+                     req.code.c_str(), scanMs, prependMs, writeMs, ok ? 1 : 0);
             }
             // 协议不变量：客户端 SendAsync 的消息类型必须 needResponse=false，
             // 否则孤儿响应帧会让后续同步请求整体错位一格（造词后查询全部

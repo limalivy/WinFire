@@ -170,32 +170,33 @@ bool NamedPipeClient::SendRequest(fire::ipc::MsgType type,
                                   const std::vector<uint8_t>& requestPayload,
                                   fire::ipc::MsgType& responseType,
                                   std::vector<uint8_t>& responsePayload, DWORD timeoutMs) {
-    ULONGLONG t0 = GetTickCount64();
+#ifdef FIRE_DEBUG
+    const double t0 = FirePerfMs();  // [perf] 全部同步 IPC 的公共往返计时点
+#endif
     if (!EnsureConnected()) {
-        FIRE_LOG(L"[WinFire] SendRequest: type=%u FAIL at connect (%lums, daemon down?)\n",
-                 (unsigned)type, (unsigned long)(GetTickCount64() - t0));
+        FIRE_LOG(L"[WinFire] SendRequest: type=%u FAIL at connect (%.3fms, daemon down?)\n",
+                 (unsigned)type, FirePerfMs() - t0);
         return false;
     }
 
     uint32_t reqId = nextRequestId_++;
     if (!WriteFrameOverlapped(type, reqId, requestPayload, timeoutMs)) {
-        FIRE_LOG(L"[WinFire] SendRequest: type=%u FAIL at write (%lums, timeout=%lums)\n",
-                 (unsigned)type, (unsigned long)(GetTickCount64() - t0), (unsigned long)timeoutMs);
+        FIRE_LOG(L"[WinFire] SendRequest: type=%u FAIL at write (%.3fms, timeout=%lums)\n",
+                 (unsigned)type, FirePerfMs() - t0, (unsigned long)timeoutMs);
         Disconnect();  // 标记需重连
         return false;
     }
     fire::ipc::FrameHeader hdr;
     if (!ReadFrameOverlapped(hdr, responsePayload, timeoutMs)) {
         // 读超时是冷启动掉输入的关键信号：连上了、写进去了，但后台还没回（Init 阻塞）。
-        FIRE_LOG(L"[WinFire] SendRequest: type=%u FAIL at read/TIMEOUT (%lums, budget=%lums) — daemon slow?\n",
-                 (unsigned)type, (unsigned long)(GetTickCount64() - t0), (unsigned long)timeoutMs);
+        FIRE_LOG(L"[WinFire] SendRequest: type=%u FAIL at read/TIMEOUT (%.3fms, budget=%lums) — daemon slow?\n",
+                 (unsigned)type, FirePerfMs() - t0, (unsigned long)timeoutMs);
         Disconnect();
         return false;
     }
     responseType = (fire::ipc::MsgType)hdr.msg_type;
-    FIRE_LOG(L"[WinFire] SendRequest: type=%u OK resp=%u took=%lums\n",
-             (unsigned)type, (unsigned)responseType,
-             (unsigned long)(GetTickCount64() - t0));
+    FIRE_LOG(L"[WinFire] SendRequest: type=%u OK resp=%u took=%.3fms\n",
+             (unsigned)type, (unsigned)responseType, FirePerfMs() - t0);
     return true;
 }
 

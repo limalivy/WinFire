@@ -40,10 +40,16 @@ private:
     // 处理单条请求；needResponse 输出该消息是否需要回响应帧，
     // responsePayload 为响应 payload（仅在 needResponse 时有意义）。
     // 返回响应的 msg_type。
+    // 本函数为 [perf] 计时包装（Debug 下记录全类型请求总耗时，含锁等待），
+    // 实际分发在 HandleRequestImpl。
     fire::ipc::MsgType HandleRequest(fire::ipc::MsgType type,
                                      const std::vector<uint8_t>& payload,
                                      std::vector<uint8_t>& responsePayload,
                                      bool& needResponse);
+    fire::ipc::MsgType HandleRequestImpl(fire::ipc::MsgType type,
+                                         const std::vector<uint8_t>& payload,
+                                         std::vector<uint8_t>& responsePayload,
+                                         bool& needResponse);
 
     fire::Config config_;
     std::unique_ptr<fire::DictManager> dict_;

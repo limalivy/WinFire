@@ -27,7 +27,8 @@
 - **传输**：命名管道 `\\.\pipe\WinFire_Dict_<会话id>`（`PIPE_TYPE_MESSAGE`），SDDL
   `D:(A;;GRGW;;;WD)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)` 放开 AppContainer + 低 IL 访问。
   server/client 均用 `FILE_FLAG_OVERLAPPED` 创建，所有读写走 overlapped + 超时。
-  查询同步（20ms 超时，超时/失败即返回空结果并标记重连）；统计/调频/Reinit 异步
+  查询同步（100ms 超时——覆盖 52MB 码表冷页缓存下单码前缀首查的实测 31~36ms；
+  超时/失败即返回空结果并标记重连）；统计/调频/Reinit 异步
   fire-and-forget。
 - **后台生命周期**：单实例 mutex `Global\WinFire_Dictd_<会话id>`；**常驻不退出**（原空闲
   超时退出已移除，保证系统进程拉起场景下后台始终可用）；**开机自启动**——安装时写入

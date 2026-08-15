@@ -8,6 +8,8 @@
 #include <cctype>
 #include <functional>
 
+#include "fire/perf_log.h"
+
 namespace fire {
 
 namespace {
@@ -232,6 +234,7 @@ std::string InputEngine::group23_remaining_code() const {
 // 剩余恰为 3 码时优先展示 3 码字：此时选 2 码字会剩 1 个无法分段的死码，
 // 而 3 码字能一次收尾完成造词（2 码字仍保留，仅排后）。
 std::vector<Candidate> InputEngine::group23_segment_candidates() {
+    const double perf_t0 = perf_now_ms();
     std::vector<Candidate> out;
     std::string remaining = group23_remaining_code();
     if (remaining.size() >= 2) {
@@ -249,6 +252,8 @@ std::vector<Candidate> InputEngine::group23_segment_candidates() {
     if (out.empty() && !remaining.empty()) {
         out.emplace_back(remaining, remaining, CandidateType::Placeholder);
     }
+    perf_logf("core group23_segment: remaining='%s' results=%zu total=%.3fms",
+              remaining.c_str(), out.size(), perf_now_ms() - perf_t0);
     return out;
 }
 
@@ -257,6 +262,8 @@ std::vector<Candidate> InputEngine::group23_segment_candidates() {
 // 位次和排序，去重后截断到 candidate_count 个。编码为纯字母（ASCII），直接按
 // 字节切分。
 std::vector<Candidate> InputEngine::group23_combined_candidates(const std::string& code) {
+    const double perf_t0 = perf_now_ms();
+    int perf_exact_queries = 0;  // chars_of 实际发起的精确查字次数（缓存未命中）
     std::vector<Candidate> out;
     size_t n = code.size();
     if (n < 4 || n > 24) return out;  // 单字交给前缀查询；24 码为防御上限
@@ -266,6 +273,7 @@ std::vector<Candidate> InputEngine::group23_combined_candidates(const std::strin
     auto chars_of = [&](const std::string& chunk) -> const std::vector<Candidate>& {
         auto it = chunk_chars.find(chunk);
         if (it == chunk_chars.end()) {
+            ++perf_exact_queries;
             QueryResult r = dict_.GetExactCodeChars(chunk, 1);
             it = chunk_chars.emplace(chunk, std::move(r.candidates)).first;
         }
@@ -330,6 +338,8 @@ std::vector<Candidate> InputEngine::group23_combined_candidates(const std::strin
         hanzi_frequency_parts_by_candidate_[cb.text] = std::move(cb.parts);
         out.emplace_back(code, cb.text, CandidateType::Wb);
     }
+    perf_logf("core group23_combined: code='%s' exact_queries=%d combos=%zu total=%.3fms",
+              code.c_str(), perf_exact_queries, out.size(), perf_now_ms() - perf_t0);
     return out;
 }
 
@@ -473,7 +483,10 @@ void InputEngine::insert_text(const std::string& text) {
             should_concat_with_whitespace(last_input_text_, text)) {
             new_text = " " + new_text;
         }
+        const double perf_t0 = perf_now_ms();
         client_.insert_text(new_text);
+        perf_logf("core insert_text: '%s' total=%.3fms",
+                  new_text.c_str(), perf_now_ms() - perf_t0);
         char last_char = new_text.empty() ? 0 : new_text.back();
         last_input_is_number_ = (last_char >= '0' && last_char <= '9');
     }
@@ -493,6 +506,7 @@ void InputEngine::commit_original_text_as_uppercase() {
 
 // ---- updateCandidates ----
 void InputEngine::update_candidates() {
+    const double perf_t0 = perf_now_ms();
     hanzi_frequency_parts_by_candidate_.clear();
     group23_combo_texts_.clear();
 
@@ -502,10 +516,14 @@ void InputEngine::update_candidates() {
     if (group23_creating_ && !group23_picked_.empty()) {
         candidates_ = group23_segment_candidates();
         has_next_ = false;
+        perf_logf("core update_candidates: path=seg_picked total=%.3fms candidates=%zu",
+                  perf_now_ms() - perf_t0, candidates_.size());
         return;
     }
 
+    const double perf_tq = perf_now_ms();
     QueryResult r = get_candidates(original_string_, cur_page_);
+    const double perf_main_ms = perf_now_ms() - perf_tq;
     has_next_ = r.has_next;
     std::vector<Candidate>& candidates = r.candidates;
 
@@ -529,6 +547,8 @@ void InputEngine::update_candidates() {
                 merged.push_back(c);
             }
             candidates_ = std::move(merged);
+            perf_logf("core update_candidates: path=ding52 total=%.3fms main_query=%.3fms candidates=%zu",
+                      perf_now_ms() - perf_t0, perf_main_ms, candidates_.size());
             return;
         }
     }
@@ -553,6 +573,8 @@ void InputEngine::update_candidates() {
                 merged.push_back(c);
             }
             candidates_ = std::move(merged);
+            perf_logf("core update_candidates: path=ding53 total=%.3fms main_query=%.3fms candidates=%zu",
+                      perf_now_ms() - perf_t0, perf_main_ms, candidates_.size());
             return;
         }
     }
@@ -606,10 +628,14 @@ void InputEngine::update_candidates() {
         if (group23_creating_ && group23_picked_.empty()) {
             candidates_ = group23_segment_candidates();
             has_next_ = false;
+            perf_logf("core update_candidates: path=seg_fallback total=%.3fms main_query=%.3fms candidates=%zu",
+                      perf_now_ms() - perf_t0, perf_main_ms, candidates_.size());
             return;
         }
     }
 
+    perf_logf("core update_candidates: path=normal total=%.3fms main_query=%.3fms candidates=%zu",
+              perf_now_ms() - perf_t0, perf_main_ms, candidates.size());
     candidates_ = std::move(candidates);
 }
 
@@ -647,8 +673,13 @@ void InputEngine::refresh_candidates_window() {
     view.original_string = display_original_string();
     view.has_prev = cur_page_ > 1;
     view.has_next = has_next_;
+    const double perf_tc = perf_now_ms();
     view.caret = client_.get_caret_rect();
+    const double perf_caret_ms = perf_now_ms() - perf_tc;
+    const double perf_ts = perf_now_ms();
     client_.show_candidates(view);
+    perf_logf("core show_candidates: n=%zu caret=%.3fms show=%.3fms",
+              view.list.size(), perf_caret_ms, perf_now_ms() - perf_ts);
 }
 
 // ======================= handlers =======================
@@ -1113,12 +1144,18 @@ bool InputEngine::handle_key(const KeyEvent& e) {
         &InputEngine::enter_key_handler,   &InputEngine::space_key_handler,
         &InputEngine::punctuation_key_handler,
     };
+    const double perf_t0 = perf_now_ms();
     for (H h : handlers) {
         std::optional<bool> r = (this->*h)(e);
         if (r.has_value()) {
+            perf_logf("core handle_key: text='%s' special=%d total=%.3fms handled=%d",
+                      e.text.c_str(), (int)e.special, perf_now_ms() - perf_t0,
+                      r.value() ? 1 : 0);
             return r.value();
         }
     }
+    perf_logf("core handle_key: text='%s' special=%d total=%.3fms handled=0",
+              e.text.c_str(), (int)e.special, perf_now_ms() - perf_t0);
     return false;
 }
 
