@@ -97,10 +97,17 @@ private:
     // 最多阻塞一拍后走既有断线恢复路径，好于 20ms 误杀。
     static constexpr DWORD kSyncTimeoutMs = 100;
 
-    // ---- DLL 本地候选缓存（仅 allow_dll_cache=true 时启用）----
-    // dictd 在 CacheValidate 响应里裁决是否允许（开启动态调频时禁止，因候选顺序会变）。
-    // token 由 dictd 综合计算（db mtime/size + ConfigDigest + user_cache_generation），
-    // 变化即说明码表/配置/用户词变了，整个缓存失效。
+    // ---- DLL 本地候选缓存（三态模式，见 ValidateCache）----
+    // dictd 在 CacheValidate 响应里裁决 allow_dll_cache；token 由 dictd 综合计算
+    // （db mtime/size + ConfigDigest + user_cache_generation），变化即说明码表/配置/
+    // 用户词变了，整个缓存失效（三态共用）。
+    // - Off：未通过任何一次 ValidateCache（token=0/通信失败）——不缓存。
+    // - SafeSubset：allow_dll_cache=false（如开启动态调频）。只缓存「构造上与
+    //   动态调频无关」的结果：精确查字（get_exact_code_chars 只按 id 排序，不做
+    //   调频重排）+ ≤3 码首屏前缀查询（调频重排仅对 ≥4 码生效）。二三组词每键
+    //   数十次精确查字全靠此模式省 IPC 往返。
+    // - Full：allow_dll_cache=true。全部缓存（含调频敏感的 ≥4 码前缀查询）。
+    enum class DllCacheMode { Off, SafeSubset, Full };
     struct DllCacheKey {
         std::string query;
         int page = 1;
@@ -119,7 +126,7 @@ private:
     DllCacheList dll_cache_lru_;  // front=MRU，back=LRU
     std::unordered_map<DllCacheKey, DllCacheList::iterator, DllCacheKeyHash> dll_cache_map_;
     static constexpr size_t kDllCacheLimit = 1000;
-    bool dll_cache_enabled_ = false;  // dictd 裁决：是否允许缓存
+    DllCacheMode dll_cache_mode_ = DllCacheMode::Off;  // 语义详见上方枚举注释
     uint64_t cache_token_ = 0;        // 上次 ValidateCache 拿到的 token（0=未校验/无效）
 
     bool dll_cache_get(const DllCacheKey& key, fire::QueryResult& out);

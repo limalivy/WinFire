@@ -144,7 +144,10 @@ SaveCacheRequest decode_save_cache_request(Reader& r);
 // CacheValidate 请求：DLL 在 Activate / 配置变更 / 重连后校验本地候选缓存 + config 是否仍有效。
 // 语义：DLL 把上次拿到的 token 记下，本次响应 token 不变即缓存有效；变化则清空本地缓存。
 // 候选缓存 token 由 dictd 综合计算（db mtime/size + ConfigDigest + user_cache_generation），
-// 对 DLL 不透明。allow_dll_cache=false（如开启动态调频）时 DLL 必须禁用本地缓存。
+// 对 DLL 不透明。allow_dll_cache=false（如开启动态调频）时 DLL 不得缓存调频敏感条目
+// （≥4 码前缀查询的候选顺序会被调频记忆改变），但仍可缓存构造上与调频无关的子集：
+// 精确查字（ExactCodeQuery，只按 id 排序）与 ≤3 码首屏前缀查询（调频重排仅对
+// ≥4 码生效）。二三组词的每键数十次精确查字依赖此子集缓存省 IPC 往返。
 //
 // config 部分（config_token / config_json / 数据文件路径）：client_config_token 是 DLL
 // 已知的 config 版本；dictd 比对，不一致时 config_json 填全量（一致则留空省传输）。

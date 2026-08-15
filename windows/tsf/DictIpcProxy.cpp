@@ -77,9 +77,9 @@ void DictIpcProxy::ValidateCache() {
                              respType, respPayload, kSyncTimeoutMs)) {
         // 通信失败：保守禁用缓存（清空 + 关闭），不动 available_（缓存有效性与
         // 后台可达性正交；available_ 由 GetCandidates 等热路径单独维护）。
-        bool wasEnabled = dll_cache_enabled_;
+        bool wasEnabled = dll_cache_mode_ != DllCacheMode::Off;
         dll_cache_clear();
-        dll_cache_enabled_ = false;
+        dll_cache_mode_ = DllCacheMode::Off;
         if (wasEnabled) {
             FIRE_LOG(L"[WinFire] ValidateCache: FAIL (send/timeout), dll_cache disabled\n");
         }
@@ -87,7 +87,7 @@ void DictIpcProxy::ValidateCache() {
     }
     if (respType != MsgType::CacheValidate) {
         dll_cache_clear();
-        dll_cache_enabled_ = false;
+        dll_cache_mode_ = DllCacheMode::Off;
         FIRE_LOG(L"[WinFire] ValidateCache: FAIL (resp type=%u != CacheValidate)\n",
                  (unsigned)respType);
         return;
@@ -96,7 +96,7 @@ void DictIpcProxy::ValidateCache() {
     CacheValidateResponse resp = decode_cache_validate_response(r);
     if (!r.ok()) {
         dll_cache_clear();
-        dll_cache_enabled_ = false;
+        dll_cache_mode_ = DllCacheMode::Off;
         FIRE_LOG(L"[WinFire] ValidateCache: FAIL (decode error)\n");
         return;
     }
@@ -107,12 +107,17 @@ void DictIpcProxy::ValidateCache() {
                  (unsigned long long)cache_token_, (unsigned long long)resp.token);
         cache_token_ = resp.token;
     }
-    // allow_dll_cache=false（如开启动态调频）→ 禁用并清空。
-    bool wasEnabled = dll_cache_enabled_;
-    dll_cache_enabled_ = resp.allow_dll_cache;
-    if (!dll_cache_enabled_ && wasEnabled) {
+    // 模式裁决：dictd 未就绪（token=0）→ Off；allow_dll_cache=false（如开启动态
+    // 调频）→ SafeSubset（只缓存构造上与调频无关的子集，准入见各查询方法）；
+    // 否则 Full。Full→SafeSubset 时已缓存的调频敏感条目（≥4 码前缀）不再可用，
+    // 整体清空重建；SafeSubset→Full 安全子集仍有效，保留不清。
+    DllCacheMode new_mode = (resp.token == 0)   ? DllCacheMode::Off
+                            : resp.allow_dll_cache ? DllCacheMode::Full
+                                                   : DllCacheMode::SafeSubset;
+    if (new_mode == DllCacheMode::SafeSubset && dll_cache_mode_ == DllCacheMode::Full) {
         dll_cache_clear();
     }
+    dll_cache_mode_ = new_mode;
     // config 部分：token 变化时 dictd 回传全量 config_json，交给回调原地填 config_。
     // 不变则 config_json 为空，跳过（省一次序列化）。
     // 线程约束：本回调在调用 ValidateCache 的线程上执行（当前始终是 TSF 主线程，
@@ -124,17 +129,23 @@ void DictIpcProxy::ValidateCache() {
                  (unsigned long long)config_token_, (unsigned long long)resp.config_token);
     }
     config_token_ = resp.config_token;
-    FIRE_LOG(L"[WinFire] ValidateCache: OK token=%llu allow_dll_cache=%d enabled=%d cfg_token=%llu\n",
+    FIRE_LOG(L"[WinFire] ValidateCache: OK token=%llu allow_dll_cache=%d mode=%d cfg_token=%llu\n",
              (unsigned long long)resp.token, resp.allow_dll_cache ? 1 : 0,
-             dll_cache_enabled_ ? 1 : 0, (unsigned long long)resp.config_token);
+             static_cast<int>(dll_cache_mode_), (unsigned long long)resp.config_token);
 }
 
 fire::QueryResult DictIpcProxy::GetCandidates(const std::string& query, int page) {
 #ifdef FIRE_DEBUG
     const double t0 = FirePerfMs();  // 耗时统计基准（仅 Debug，Release 零开销）
 #endif
-    // 本地 LRU 命中：直接返回，0 次 IPC 往返。仅 dll_cache_enabled_ 时启用。
-    if (dll_cache_enabled_) {
+    // 本地 LRU 命中：直接返回，0 次 IPC 往返。
+    // Full：全部可缓存；SafeSubset（如开启动态调频）：仅「≤3 码首屏」——调频
+    // 重排只对 ≥4 码查询生效（should_apply_dynamic_frequency），≤3 码顺序与调频
+    // 记忆无关，缓存不会陈旧。编码为纯 ASCII，字节长度即码长。
+    bool cacheable = dll_cache_mode_ == DllCacheMode::Full ||
+                     (dll_cache_mode_ == DllCacheMode::SafeSubset && page == 1 &&
+                      query.size() <= 3);
+    if (cacheable) {
         DllCacheKey key{query, page};
         fire::QueryResult cached;
         if (dll_cache_get(key, cached)) {
@@ -167,8 +178,8 @@ fire::QueryResult DictIpcProxy::GetCandidates(const std::string& query, int page
     }
     FIRE_LOG(L"[WinFire] GetCandidates: MISS cache q='%hs' page=%d took=%.3fms results=%zu\n",
              query.c_str(), page, FirePerfMs() - t0, result.candidates.size());
-    // IPC 成功且缓存启用：填入本地 LRU 供下次命中。
-    if (dll_cache_enabled_ && respType == MsgType::QueryCandidates) {
+    // IPC 成功且缓存准入：填入本地 LRU 供下次命中。
+    if (cacheable && respType == MsgType::QueryCandidates) {
         dll_cache_put(DllCacheKey{query, page}, result);
     }
     return result;
@@ -197,8 +208,11 @@ fire::QueryResult DictIpcProxy::GetExactCodeChars(const std::string& code, int p
 #endif
     // 本地 LRU：query 加 "e|" 前缀与前缀查询区分（同串两种语义）。
     // 二三组词每键会对多个 2/3 码子串做精确查询，命中缓存可省大量 IPC 往返。
+    // 精确查字结果只按 id 排序、不做调频重排，构造上与动态调频无关，
+    // SafeSubset（调频开）下也可缓存。
+    bool cacheable = dll_cache_mode_ != DllCacheMode::Off;
     std::string cache_query = "e|" + code;
-    if (dll_cache_enabled_) {
+    if (cacheable) {
         DllCacheKey key{cache_query, page};
         fire::QueryResult cached;
         if (dll_cache_get(key, cached)) {
@@ -225,7 +239,7 @@ fire::QueryResult DictIpcProxy::GetExactCodeChars(const std::string& code, int p
     fire::QueryResult result = decode_query_result(r);
     FIRE_LOG(L"[WinFire] GetExactCodeChars: MISS cache q='%hs' results=%zu took=%.3fms\n",
              code.c_str(), result.candidates.size(), FirePerfMs() - t0);
-    if (dll_cache_enabled_) {
+    if (cacheable) {
         dll_cache_put(DllCacheKey{cache_query, page}, result);
     }
     return result;
