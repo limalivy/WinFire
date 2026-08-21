@@ -352,13 +352,13 @@ end;
 
 // 生成默认 config.json 到用户数据目录（仅当不存在时——保留用户自定义）。
 // 模板唯一真相源为 resources/config.default.json，由 [Files] 释放到 {tmp}。
-// 用 LoadStringsFromFile 读取（自动识别 UTF-8，返回 Unicode 字符串数组，
-// 绕过 LoadStringFromFile 的 AnsiString 类型陷阱），按行以 CRLF 拼回完整文本，
-// 再 StringChange 展开 {APP} 占位符为真实 {app} 安装路径，使词库管理「已选」
+// 用 LoadStringsFromFile 读取（自动识别 UTF-8，返回 Unicode 字符串数组），
+// 逐行展开 {APP} 占位符后用 UTF-8 API 写入，避免 SaveStringToFile 将中文
+// 隐式转换为系统 ANSI 代码页。真实 {app} 安装路径使词库管理「已选」
 // 落盘即指向 wb_table.txt / py_table.txt。在 ssPostInstall 调用（[Files] 已就位）。
 procedure WriteDefaultConfigIfMissing();
 var
-  userDataDir, tmplPath, tmpl, appDir, configPath: String;
+  userDataDir, tmplPath, appDir, configPath: String;
   lines: TArrayOfString;
   i: Integer;
 begin
@@ -373,14 +373,10 @@ begin
   // {APP} 为自定义占位符（非 Inno 常量，ISPP 不会展开；不能用 {app}，否则编译期被展开）。
   tmplPath := ExpandConstant('{tmp}\_wf_config_template.json');
   if not LoadStringsFromFile(tmplPath, lines) then exit;  // 模板读取失败则放弃
-  tmpl := '';
-  for i := 0 to GetArrayLength(lines) - 1 do begin
-    if i > 0 then tmpl := tmpl + #13#10;
-    tmpl := tmpl + lines[i];
-  end;
   appDir := ExpandConstant('{app}');
-  StringChange(tmpl, '{APP}', appDir);
-  SaveStringToFile(configPath, tmpl, False);
+  for i := 0 to GetArrayLength(lines) - 1 do
+    StringChange(lines[i], '{APP}', appDir);
+  SaveStringsToUTF8File(configPath, lines, False);
 end;
 
 function InitializeSetup(): Boolean;
