@@ -76,11 +76,13 @@ WinFire 是业火五笔输入法在 Windows 平台的非官方移植版。核心
 - 可一键清除全部 / 仅清字词频
 
 ### 安装与部署
-- **Inno Setup 安装包**：`WinFire-Setup.exe`，单文件包含 DLL / 配置工具 / 后台进程 / 词库构建工具 / 码表 / 默认配置
+- **NSIS 3 安装包**：`WinFire-Setup.exe`，单文件包含 DLL / 配置工具 / 后台进程 / 词库构建工具 / 码表 / 默认配置 / 卸载器
 - **词库安装时现场生成**：安装包不预构建词库，安装时由 `tablebuilder.exe` + 码表现场生成 `wb_py_dict.sqlite`（约 1 秒；已有词库则保留，失败不中断安装，可稍后在配置工具「词库管理」重建）
-- **自动注册 TSF**：安装时静默 `regsvr32`，卸载时反注册
-- **版本化侧载升级**：DLL 文件名带版本号（`fire_tsf_<版本>.dll`），新版以新 CLSID/Profile 侧载注册，无需强制关闭宿主进程；被占用的旧 DLL 标记为重启后删除。安装/卸载前自动结束 fire_dictd / fire_config / tablebuilder 三个独立 EXE，保证干净覆盖与卸载
+- **自动注册 TSF**：提权阶段用 `DllRegisterServer` 写机器级 COM/TIP，随后在桌面 Explorer 用户 token 下用 `DllInstall("user")` 添加用户级输入法 Profile；卸载时按相反顺序清理
+- **版本化侧载升级**：DLL 文件名带版本号（`fire_tsf_<版本>.dll`），新版以新 CLSID/Profile 侧载注册，无需强制关闭宿主进程；被占用的旧 DLL 标记为重启后删除。安装/卸载前自动结束 fire_dictd / fire_config / tablebuilder 三个独立 EXE，仍被占用时安排重启替换
 - **数据保留**：卸载默认保留用户数据，弹窗询问是否一并删除
+- **跨账号 UAC 正确性**：标准用户输入另一管理员账号凭据时，配置、词库、`HKCU\Run` 和立即启动的后台仍归属实际桌面用户，不会误写管理员账号
+- **静默部署**：安装支持 NSIS 标准 `/S`；需重启时返回 `3010`。`/S` 须从目标用户的交互会话运行；无 Explorer 的 SYSTEM/Session 0 上因无法确定单一用户归属而返回失败。自动卸载应执行 ARP 的 `QuietUninstallString`（等待包装器会返回真实退出码）；需要同时删除用户数据时，在该命令末尾追加 `-Purge`
 - **PowerShell 脚本**：`install.ps1` / `uninstall.ps1` / `build_installer.ps1`，便于自动化
 
 ## 构建与验证
@@ -109,7 +111,7 @@ MSBuild.exe windows\dictd\fire_dictd.vcxproj /p:Configuration=Release /p:Platfor
 cmake -S . -B build -DBUILD_TABLEBUILDER=ON
 cmake --build build --target tablebuilder --config Release
 
-# 生成安装包（需要 Inno Setup 6）
+# 生成安装包（需要 NSIS 3）
 powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
 ```
 
@@ -136,7 +138,7 @@ winFire/
 │   ├── config/                 # 纯 Win32 配置界面（fire_config.exe）
 │   ├── dictd/                  # 后台查字进程（fire_dictd.exe，命名管道 server + SQLite）
 │   └── common/                 # DLL 与后台共用的 Win32 IPC 常量/工具
-├── installer/                  # Inno Setup 脚本与 staging 资源（tablebuilder.exe + 默认 config.json）
+├── installer/                  # NSIS 3 脚本、内嵌维护脚本与 staging 资源
 ├── scripts/                    # PowerShell 构建/安装/卸载脚本（dev_reload.ps1 供开发热重载）
 ├── resources/                  # 内置码表（86 版 / 98 版五笔 + 拼音）+ icons/（图标资源）
 ├── third_party/sqlite3/        # sqlite3 源码（经 wrapper + 集中裁剪宏编译进三个 EXE：fire_dictd / fire_config / tablebuilder；DLL 不再链接）
@@ -235,7 +237,7 @@ WinFire 支持用户自行替换五笔码表（86 / 98 版）和拼音码表，�
 以上行为不含任何恶意逻辑。所有代码完全开源，担心的用户可通过以下方式自行验证：
 
 1. **AI 解读源码**：将项目代码提交给 AI 分析，询问「此代码是否有恶意行为」，AI 可逐行解读
-2. **审查构建脚本**：`scripts/build_installer.ps1` 和 `installer/winfire.iss` 清晰展示了安装包做什么
+2. **审查构建脚本**：`scripts/build_installer.ps1`、`installer/winfire.nsi` 和 `installer/winfire-maintenance.ps1` 清晰展示了安装包做什么
 3. **审查网络连接**：WinFire 不联网，所有代码中搜索 `socket`/`connect`/`HTTP`/`URL` 可确认无网络通信
 4. **审查注册表操作**：搜索 `RegSetValue`/`RegCreateKey`/`DllRegisterServer` 可确认只写输入法需要的键
 

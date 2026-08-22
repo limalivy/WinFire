@@ -171,7 +171,7 @@ static void UnregisterServerKeyFor(REFCLSID clsid) {
 }
 
 // 枚举 zh-CN 下所有 TSF Profile，清理匹配 WinFire 基 GUID 但不是当前版本的残留注册。
-// 解决旧版 DLL 文件已被删除导致 install.ps1/winfire.iss 的基于文件名的清理失效的问题。
+// 解决旧版 DLL 文件已被删除导致 install.ps1/NSIS 维护脚本的基于文件名清理失效的问题。
 static void CleanupStaleRegistrations() {
     CComPtr<ITfInputProcessorProfiles> profiles;
     HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
@@ -196,8 +196,6 @@ static void CleanupStaleRegistrations() {
 
         // 旧版本：移除语言 profile + 反注册 text service + 清 COM 注册表
         profiles->RemoveLanguageProfile(lp.clsid, FIRE_LANGID, lp.guidProfile);
-        // 对称清除旧版本在用户级输入法列表中的残留
-        InstallLayoutOrTipForUser(lp.clsid, lp.guidProfile, ILOT_UNINSTALL);
         if (!IsEqualGuid(lp.clsid, CLSID_FireTextService)) {
             profiles->Unregister(lp.clsid);
             UnregisterServerKeyFor(lp.clsid);
@@ -379,16 +377,48 @@ static void UnregisterServerKey() {
     RegDeleteTreeW(HKEY_CLASSES_ROOT, key.c_str());
 }
 
+// 用户级注册与机器级注册必须分离。安装器可能在标准用户的桌面会话中使用
+// 另一个管理员账号完成 UAC 凭据提升；DllRegisterServer 因此只写机器级状态，
+// 安装器随后在桌面 Explorer 的 token 下用 regsvr32 /n /i:user 调 DllInstall。
+static HRESULT RegisterUserProfileForCurrentUser() {
+    CleanupSortOrderAssemblyItems();
+    CleanupUserProfileInputMethods();
+
+    CComPtr<ITfInputProcessorProfiles> profiles;
+    HRESULT hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
+                                  CLSCTX_INPROC_SERVER,
+                                  IID_ITfInputProcessorProfiles, (void**)&profiles);
+    if (FAILED(hr)) return hr;
+
+    // These calls are best-effort on some Windows builds; InstallLayoutOrTip is
+    // the operation that adds the current user's enabled input method entry.
+    profiles->EnableLanguageProfile(CLSID_FireTextService, FIRE_LANGID,
+                                    GUID_FireProfile, TRUE);
+    profiles->EnableLanguageProfileByDefault(CLSID_FireTextService, FIRE_LANGID,
+                                             GUID_FireProfile, TRUE);
+
+    InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, 0);
+    return S_OK;
+}
+
+static HRESULT UnregisterUserProfileForCurrentUser() {
+    CleanupSortOrderAssemblyItems();
+    CleanupUserProfileInputMethods();
+
+    CComPtr<ITfInputProcessorProfiles> profiles;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
+                                   CLSCTX_INPROC_SERVER,
+                                   IID_ITfInputProcessorProfiles, (void**)&profiles))) {
+        profiles->EnableLanguageProfile(CLSID_FireTextService, FIRE_LANGID,
+                                        GUID_FireProfile, FALSE);
+    }
+    InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, ILOT_UNINSTALL);
+    return S_OK;
+}
+
 STDAPI DllRegisterServer() {
     // 先清理安装目录中可能已不存在的旧版本残留 TSF 注册（防止出现两个输入法）
     CleanupStaleRegistrations();
-    // 清理用户级 SortOrder\AssemblyItem 中所有 WinFire 残留条目（ILOT_UNINSTALL 不可靠）。
-    // 当前版本条目会在下方 InstallLayoutOrTipForUser(0) 重新添加。
-    CleanupSortOrderAssemblyItems();
-    // 清理 HKCU\Control Panel\International\User Profile 中所有 WinFire 残留条目
-    // （Get-WinUserLanguageList 与「替代默认输入法」下拉从此处读，ILOT_UNINSTALL 不可靠）。
-    // 当前版本条目会在下方 InstallLayoutOrTipForUser(0) 重新添加。
-    CleanupUserProfileInputMethods();
 
     if (!RegisterServerKey()) return E_FAIL;
 
@@ -425,12 +455,6 @@ STDAPI DllRegisterServer() {
     for (const GUID& cat : categories) {
         catMgr->RegisterCategory(CLSID_FireTextService, cat, CLSID_FireTextService);
     }
-
-    // 用户级安装：写入当前用户输入法列表，使本输入法出现在
-    // 「设置 → 替代默认输入法」下拉（系统级注册不足以让下拉枚举到）。
-    profiles->EnableLanguageProfile(CLSID_FireTextService, FIRE_LANGID, GUID_FireProfile, TRUE);
-    profiles->EnableLanguageProfileByDefault(CLSID_FireTextService, FIRE_LANGID, GUID_FireProfile, TRUE);
-    InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, 0);
     return S_OK;
 }
 
@@ -438,20 +462,10 @@ STDAPI DllUnregisterServer() {
     // 清理旧版本的残留系统级注册（CleanupStaleRegistrations 跳过当前版本，
     // 当前版本由下方 RemoveLanguageProfile/Unregister 清理）。
     CleanupStaleRegistrations();
-    // 清理用户级 SortOrder\AssemblyItem 中所有 WinFire 条目（含当前版本）。
-    // ILOT_UNINSTALL 不可靠，直接扫描注册表删除，防止残留「不可用的输入法」。
-    CleanupSortOrderAssemblyItems();
-    // 清理 HKCU\Control Panel\International\User Profile 中所有 WinFire 条目（含当前版本）。
-    // 该处是 Get-WinUserLanguageList 与「替代默认输入法」下拉的数据源，残留会导致
-    // 「不可用的输入法」持续显示。ILOT_UNINSTALL 不可靠，直接扫描删除。
-    CleanupUserProfileInputMethods();
-
     CComPtr<ITfInputProcessorProfiles> profiles;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_ITfInputProcessorProfiles, (void**)&profiles))) {
-        // 用户级卸载：从当前用户输入法列表移除（与注册对称）
         profiles->RemoveLanguageProfile(CLSID_FireTextService, FIRE_LANGID, GUID_FireProfile);
-        InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, ILOT_UNINSTALL);
         profiles->Unregister(CLSID_FireTextService);
     }
     CComPtr<ITfCategoryMgr> catMgr;
@@ -470,4 +484,11 @@ STDAPI DllUnregisterServer() {
     }
     UnregisterServerKey();
     return S_OK;
+}
+
+STDAPI DllInstall(BOOL bInstall, LPCWSTR commandLine) {
+    if (!commandLine || _wcsicmp(commandLine, L"user") != 0)
+        return E_INVALIDARG;
+    return bInstall ? RegisterUserProfileForCurrentUser()
+                    : UnregisterUserProfileForCurrentUser();
 }

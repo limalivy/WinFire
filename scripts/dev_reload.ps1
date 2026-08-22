@@ -126,6 +126,7 @@ $null = New-Item -ItemType Directory -Path $InstallDir -Force
 
 # Unregister any existing DEV DLL before copy (releases COM lock on file)
 Get-ChildItem -Path $InstallDir -Filter "fire_tsf_DEV*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+    & regsvr32 /s /u /n /i:user $_.FullName 2>&1 | Out-Null
     & regsvr32 /s /u $_.FullName 2>&1 | Out-Null
 }
 
@@ -157,6 +158,7 @@ Write-Host "  [OK] $($(Split-Path $TsfDllDst -Leaf)) (${sizeKB}KB)" -ForegroundC
 # accumulating stale registrations. Keep only the one we just deployed.
 Get-ChildItem -Path $InstallDir -Filter "fire_tsf_DEV*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
     if ($_.FullName -ne $TsfDllDst) {
+        & regsvr32 /s /u /n /i:user $_.FullName 2>&1 | Out-Null
         & regsvr32 /s /u $_.FullName 2>&1 | Out-Null
         try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {}
     }
@@ -164,6 +166,7 @@ Get-ChildItem -Path $InstallDir -Filter "fire_tsf_DEV*.dll" -ErrorAction Silentl
 
 # Also unregister any versioned DLL from the installer, so only DEV is active.
 Get-ChildItem -Path $InstallDir -Filter "fire_tsf_0.*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+    & regsvr32 /s /u /n /i:user $_.FullName 2>&1 | Out-Null
     & regsvr32 /s /u $_.FullName 2>&1 | Out-Null
 }
 
@@ -206,29 +209,23 @@ $ConfigDir   = "$env:APPDATA\WinFire"
 $ConfigFile   = "$ConfigDir\config.json"
 $DictDb       = "$ConfigDir\wb_py_dict.sqlite"
 $StatsDb      = "$ConfigDir\statistics.sqlite"
-$StagingConf  = "$RepoRoot\installer\staging\config.json"
 $null = New-Item -ItemType Directory -Path $ConfigDir -Force
 
 # config.json：默认模板唯一真相源为 resources/config.default.json（camelCase + 整数枚举，
-# 与 windows/config/ConfigStore.cpp::LoadFromString 一致）。优先用 build_installer.ps1
-# 生成的 installer/staging/config.json（与之一致），缺失则直接读模板。码表路径用 {APP}
-# 占位符，此处展开为真实程序安装目录 $InstallDir（与 winfire.iss WriteDefaultConfigIfMissing
+# 与 windows/config/ConfigStore.cpp::LoadFromString 一致）。码表路径用 {APP} 占位符，
+# 此处展开为真实程序安装目录 $InstallDir（与 winfire-maintenance.ps1 Write-DefaultConfigIfMissing
 # 行为一致），使词库管理「已选」装完即正确显示。
 if (-not (Test-Path $ConfigFile)) {
-    if (Test-Path $StagingConf) {
-        $config = [System.IO.File]::ReadAllText($StagingConf)
-    } else {
-        $config = [System.IO.File]::ReadAllText("$RepoRoot\resources\config.default.json",
-                                                [System.Text.UTF8Encoding]::new($false))
-    }
-    $config = $config.Replace('{APP}', $InstallDir)
+    $config = [System.IO.File]::ReadAllText("$RepoRoot\resources\config.default.json",
+                                            [System.Text.UTF8Encoding]::new($false))
+    $config = $config.Replace('{APP}', $InstallDir.Replace('\', '\\'))
     [System.IO.File]::WriteAllText($ConfigFile, $config, [System.Text.UTF8Encoding]::new($false))
     Write-Host "  [OK] config.json" -ForegroundColor Green
 } else {
     Write-Host "  [SKIP] config.json exists" -ForegroundColor DarkGray
 }
 
-# wb_py_dict.sqlite：用刚部署的 tablebuilder.exe + 项目码表现场生成（与 winfire.iss
+# wb_py_dict.sqlite：用刚部署的 tablebuilder.exe + 项目码表现场生成（与 NSIS 安装包
 # BuildDictIfMissing / install.ps1 Create-DictDb 三步一致：wb → py → combine）。
 # staging 不再预构建词库，开发机上现场构建约 1 秒。
 if (-not (Test-Path $DictDb)) {
@@ -281,6 +278,10 @@ if ($LASTEXITCODE -eq 0) {
     & rundll32 "$TsfDllDst",DllRegisterServer 2>&1 | Out-Null
     Write-Host "  [OK] rundll32 fallback done" -ForegroundColor Green
 }
+& regsvr32 /s /n /i:user $TsfDllDst 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "Current-user TSF profile registration failed: $LASTEXITCODE"
+}
 
 # 拉起后台查字进程（正常 IL），供沙箱进程经 IPC 查库。
 # Windows Defender 常对刚拷贝的 fire_dictd.exe 做短暂独占扫描，导致首启动
@@ -288,7 +289,7 @@ if ($LASTEXITCODE -eq 0) {
 # 注意：即使这里启动失败也无妨——DLL 端 DictIpcProxy 首次连不上时会自行
 # CreateProcessW 拉起同目录 fire_dictd.exe（非沙箱场景兜底，§4.8）。
 # dev_reload 不写自启注册项（避免污染开发环境）；正式自启由 install.ps1
-# (HKLM\Run) / winfire.iss (HKCU\Run) 写入。本脚本拉起的实例在本次会话常驻
+# (HKLM\Run) / winfire.nsi (HKCU\Run) 写入。本脚本拉起的实例在本次会话常驻
 # （dictd 不再空闲退出），重启后由正式安装的 Run 键接管。
 $dictdStarted = $false
 for ($i = 0; $i -lt 10; $i++) {

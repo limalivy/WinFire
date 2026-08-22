@@ -28,7 +28,8 @@
   fire-and-forget。
 - **后台生命周期**：单实例 mutex `Global\WinFire_Dictd_<会话id>`；**常驻不退出**（原空闲
   超时退出已移除，保证系统进程拉起场景下后台始终可用）；**开机自启动**——安装时写入
-  `HKCU\Run`（Inno 安装包，登录用户）或 `HKLM\Run`（install.ps1，全用户），值名
+  `HKCU\Run`（NSIS 安装包通过桌面 Explorer token 写入实际登录用户）或 `HKLM\Run`
+  （install.ps1，全用户），值名
   `WinFireDictd`，系统重启后随用户登录自启，使 SearchHost.exe 等 AppContainer 沙箱进程
   首次输入即可经 IPC 查库出候选，不依赖沙箱进程无权的 CreateProcess。DLL 端 `DictIpcProxy`
   首次连不上仍会尝试 `CreateProcessW` 拉起同目录 `fire_dictd.exe`（非沙箱场景兜底）；

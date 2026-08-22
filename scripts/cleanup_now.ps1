@@ -22,6 +22,7 @@ Write-Host "[1/7] Unregistering TSF DLLs..." -ForegroundColor Yellow
 if (Test-Path $installDir) {
     Get-ChildItem -Path $installDir -Filter "fire_tsf*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Host "  Unregister: $($_.Name)"
+        & regsvr32 /s /u /n /i:user $_.FullName 2>&1 | Out-Null
         $result = & regsvr32 /s /u $_.FullName 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Host "    regsvr32 failed, trying rundll32..." -ForegroundColor DarkGray
@@ -143,7 +144,7 @@ if (Test-Path $winfireReg) {
 }
 
 # 结束 WinFire 的独立 EXE（dictd 后台 + config/tablebuilder 工具），释放映像占用以便
-# 删除程序文件（与 winfire.iss 的 KillUserExes 对称）。
+# 删除程序文件（与 winfire-maintenance.ps1 的 Stop-WinFireProcesses 对称）。
 foreach ($exe in @("fire_dictd.exe","fire_config.exe","tablebuilder.exe")) {
     # 进程不存在时 taskkill 写 stderr，在 $ErrorActionPreference="Stop" 下会被拔高为终止性
     # 错误（NativeCommandError），2>&1|Out-Null 无法吞掉。先探测进程，仅在运行时才 taskkill。
@@ -153,7 +154,7 @@ foreach ($exe in @("fire_dictd.exe","fire_config.exe","tablebuilder.exe")) {
     }
 }
 
-# 清理 dictd 自启动项（install.ps1 写 HKLM\Run；Inno 安装包写 HKCU\Run；两处都清保证干净）。
+# 清理 dictd 自启动项（install.ps1 写 HKLM\Run；NSIS 安装包写 HKCU\Run；两处都清保证干净）。
 foreach ($hive in @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
                     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")) {
     if (Get-ItemProperty -Path $hive -Name "WinFireDictd" -ErrorAction SilentlyContinue) {

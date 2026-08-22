@@ -7,7 +7,7 @@
 #
 # 流程：
 #   1. 确定版本号（自动触发时从 VERSION.default 读取，手动触发时取用户输入）
-#   2. 安装 Inno Setup 6
+#   2. 安装 NSIS 3
 #   3. 执行 scripts/build_installer.ps1（编译 VS 工程 + 构建词库 + 打包）
 #   4. 创建 GitHub Release 并上传安装包
 #   5. 打版本标签 v<version> 并推送
@@ -56,11 +56,16 @@ jobs:
             $ver = (Get-Content $verFile -Raw).Trim()
           }
           if (-not $ver) { throw "Version is empty" }
+          # build_installer.ps1 and the TSF Version.h generator both prefer
+          # the local VERSION file. Materialize the selected release version
+          # so a manual dispatch cannot produce a package whose internal
+          # version differs from its file name and release tag.
+          Set-Content -LiteralPath "VERSION" -Value $ver -Encoding ascii -NoNewline
           Write-Host "version=$ver"
           echo "version=$ver" >> $env:GITHUB_OUTPUT
 
-      - name: Install Inno Setup 6
-        run: choco install innosetup --no-progress -y
+      - name: Install NSIS 3
+        run: choco install nsis --version=3.12.0 --no-progress -y
 
       - name: Verify ATL headers (required by fire_tsf TIP)
         shell: pwsh

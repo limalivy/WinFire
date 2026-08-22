@@ -5,9 +5,9 @@
 #   1. 用 MSBuild 编译 fire_tsf.vcxproj / fire_config.vcxproj / fire_dictd.vcxproj (Release|x64)
 #   2. 用 CMake 构建 tablebuilder.exe 并拷贝到 installer\staging\
 #   3. 校验词库工具链（tablebuilder + 码表 → 临时目录现场构建并验证 wb_py_dict.sqlite 产物）
-#      （不再预构建词库进包：安装时由 winfire.iss [Code] BuildDictIfMissing 现场生成）
-#   4. 生成默认 config.json 到 installer\staging\
-#   5. 调用 ISCC.exe 编译 installer\winfire.iss -> dist\WinFire-Setup.exe
+#      （不再预构建词库进包：安装时由 NSIS 内嵌维护脚本现场生成）
+#   4. 校验版本号与 NSIS 安装器输入
+#   5. 调用 MakeNSIS 编译 installer\winfire.nsi -> dist\WinFire-Setup.exe
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File build_installer.ps1
@@ -40,19 +40,18 @@ function Find-MSBuild {
     return $msbuild
 }
 
-function Find-ISCC {
-    # 优先 winget 安装位置（用户级），其次 Program Files
+function Find-MakeNSIS {
     $candidates = @(
-        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+        "$env:LOCALAPPDATA\Programs\NSIS\makensis.exe",
+        "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+        "$env:ProgramFiles\NSIS\makensis.exe"
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) { return $c }
     }
-    $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+    $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    throw "Inno Setup 6 not found. Install: winget install JRSoftware.InnoSetup"
+    throw "NSIS 3 not found. Install: winget install NSIS.NSIS"
 }
 
 # ============================================================================
@@ -102,7 +101,7 @@ if (-not (Test-Path $tablebuilder)) {
 if (-not (Test-Path $tablebuilder)) { throw "tablebuilder.exe not found after build" }
 Write-Host "  [OK] $tablebuilder" -ForegroundColor Green
 
-# 拷贝到 staging，供 winfire.iss 打包进安装程序
+# 拷贝到 staging，供 winfire.nsi 打包进安装程序
 if (-not (Test-Path $StagingDir)) {
     New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 }
@@ -111,7 +110,8 @@ Write-Host "  [OK] Copied to staging" -ForegroundColor Green
 
 # ============================================================================
 # 3. 校验词库工具链（tablebuilder + 码表 → 能产出正确的 wb_py_dict.sqlite）
-#    不再预构建 staging db 打包：安装时由 winfire.iss [Code] BuildDictIfMissing
+#    不再预构建 staging db 打包：安装时由 NSIS 内嵌维护脚本
+#    Build-DictionaryIfMissing
 #    现场生成。此处仅构建到临时路径并校验产物，确认 tablebuilder 与码表健康，
 #    保证 (a) 安装时现场构建、(b) 配置工具词库管理页「生成词库」两条路径都可靠。
 # ============================================================================
@@ -145,32 +145,65 @@ Write-Host "  [OK] Toolchain verified (verify db: $verifySize bytes)" -Foregroun
 Remove-Item $verifyDb -Force -ErrorAction SilentlyContinue
 
 # ============================================================================
-# 4. 生成默认 config.json 到 staging
+# 4. 校验版本号与 NSIS 安装器输入
 # ============================================================================
-Write-Step "[4/5] Generating default config.json"
-# 默认 config.json 唯一真相源：resources/config.default.json（camelCase 键 + 整数枚举，
-# 与 windows/config/ConfigStore.cpp::LoadFromString 一致）。码表路径用 {APP} 占位符，
-# 由 winfire.iss WriteDefaultConfigIfMissing / install.ps1 / dev_reload.ps1 在安装期
-# 展开为真实程序目录。installer/staging/ 被 gitignore，此处直接拷贝模板到 staging。
-$configPath = Join-Path $StagingDir "config.json"
-Copy-Item "$RepoRoot\resources\config.default.json" $configPath -Force
-Write-Host "  [OK] $configPath" -ForegroundColor Green
+Write-Step "[4/5] Validating installer inputs"
+
+$versionFile = Join-Path $RepoRoot "VERSION"
+if (-not (Test-Path $versionFile)) {
+    $versionFile = Join-Path $RepoRoot "VERSION.default"
+}
+if (-not (Test-Path $versionFile)) {
+    throw "Neither VERSION nor VERSION.default was found under: $RepoRoot"
+}
+$version = (Get-Content $versionFile -Raw).Trim()
+$versionMatch = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)$')
+if (-not $versionMatch.Success) {
+    throw "Invalid version '$version' in $versionFile (expected MAJOR.MINOR.PATCH)"
+}
+foreach ($versionPart in $versionMatch.Groups[1..3]) {
+    if ([int]$versionPart.Value -gt 255) {
+        throw "Invalid version '$version': every component must be <= 255"
+    }
+}
+
+$installerInputs = @(
+    (Join-Path $InstallerDir "winfire.nsi"),
+    (Join-Path $InstallerDir "winfire-maintenance.ps1"),
+    (Join-Path $RepoRoot "resources\config.default.json"),
+    (Join-Path $RepoRoot "resources\icons\winfire.ico")
+)
+foreach ($installerInput in $installerInputs) {
+    if (-not (Test-Path $installerInput)) {
+        throw "Installer input not found: $installerInput"
+    }
+}
+Write-Host "  [OK] Version: $version ($versionFile)" -ForegroundColor Green
+Write-Host "  [OK] NSIS sources and resources found" -ForegroundColor Green
 
 # ============================================================================
-# 5. 调用 ISCC 生成 installer
+# 5. 调用 MakeNSIS 生成 installer
 # ============================================================================
-Write-Step "[5/5] Compiling Inno Setup installer"
-$iscc = Find-ISCC
-$issFile = Join-Path $InstallerDir "winfire.iss"
-Write-Host "  ISCC: $iscc" -ForegroundColor Yellow
-Write-Host "  ISS:  $issFile" -ForegroundColor Yellow
+Write-Step "[5/5] Compiling NSIS 3 installer"
+$makeNsis = Find-MakeNSIS
+$nsiFile = Join-Path $InstallerDir "winfire.nsi"
+$nsisVersion = (& $makeNsis /VERSION 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not query MakeNSIS version: $makeNsis"
+}
+if ($nsisVersion -notmatch '^v?3\.') {
+    throw "NSIS 3 is required; found '$nsisVersion' at $makeNsis"
+}
+Write-Host "  MakeNSIS: $makeNsis ($nsisVersion)" -ForegroundColor Yellow
+Write-Host "  NSI:      $nsiFile" -ForegroundColor Yellow
 
 if (-not (Test-Path $DistDir)) {
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 }
 
-& $iscc /Qp $issFile 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed" }
+& $makeNsis /V2 /WX /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" $nsiFile 2>&1 |
+    ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+if ($LASTEXITCODE -ne 0) { throw "MakeNSIS compilation failed" }
 
 $installer = Join-Path $DistDir "WinFire-Setup.exe"
 if (Test-Path $installer) {

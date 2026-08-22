@@ -12,7 +12,7 @@ $ConfigDir   = "$env:APPDATA\WinFire"
 
 # TSF DLL 版本化文件名。版本号「单一来源」为仓库根目录的 VERSION 文件；
 # VERSION 不纳入 git（本地测试可频繁递增）；缺失时回退到已跟踪的基线 VERSION.default。
-# winfire.iss（ISPP 读版本文件）与 Globals.h（编译期生成 Version.h）均取自同一处，
+# winfire.nsi（build_installer.ps1 传入 APP_VERSION）与 Globals.h（编译期生成 Version.h）均取自同一处，
 # 三者天然一致。发版/测试改版本只改 VERSION 一处（详见 AGENTS.md「版本号管理」）。
 # 版本化 + 侧载可避免升级/卸载时旧同名 DLL 被宿主进程占用而无法覆盖。
 $VersionFile = Join-Path $RepoRoot "VERSION"
@@ -81,7 +81,7 @@ Write-Host "[2/5] Installing program files..." -ForegroundColor Yellow
 $null = New-Item -ItemType Directory -Path $InstallDir -Force
 
 # 结束 WinFire 的独立 EXE（dictd 后台 + config/tablebuilder 工具），释放映像占用，
-# 使新版 EXE 立即覆盖（与 winfire.iss 的 KillUserExes 对称）。fire_tsf.dll 被宿主进程
+# 使新版 EXE 立即覆盖（与 winfire-maintenance.ps1 的 Stop-WinFireProcesses 对称）。fire_tsf.dll 被宿主进程
 # 加载，不在此杀宿主，其映像锁由版本化文件名 + 侧载 + 延迟删除处理。
 foreach ($exe in @("fire_dictd.exe","fire_config.exe","tablebuilder.exe")) {
     # 进程不存在时 taskkill 写 stderr，在 $ErrorActionPreference="Stop" 下会被拔高为终止性
@@ -127,7 +127,7 @@ $ConfigFile = "$ConfigDir\config.json"
 if (-not (Test-Path $ConfigFile)) {
     # 默认 config.json 唯一真相源：resources/config.default.json（camelCase 键 + 整数枚举，
     # 与 windows/config/ConfigStore.cpp::LoadFromString 一致）。码表路径用 {APP} 占位符，
-    # 此处展开为真实程序安装目录 $InstallDir（与 winfire.iss WriteDefaultConfigIfMissing
+    # 此处展开为真实程序安装目录 $InstallDir（与 winfire-maintenance.ps1 Write-DefaultConfigIfMissing
     # 行为一致），使词库管理「已选」装完即正确显示 wb_table.txt / py_table.txt。
     $config = [System.IO.File]::ReadAllText("$RepoRoot\resources\config.default.json",
                                             [System.Text.UTF8Encoding]::new($false))
@@ -267,13 +267,20 @@ try {
         Write-Host "  Trying rundll32 fallback..." -ForegroundColor Yellow
         & rundll32 "$DllPath",DllRegisterServer 2>&1 | Out-Null
     }
+
+    # DllRegisterServer is machine-only. DllInstall("user") adds the TSF
+    # profile to the current user's input-method list.
+    & regsvr32 /s /n /i:user "$DllPath" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Current-user TSF profile registration failed: $LASTEXITCODE"
+    }
 } finally {
     Pop-Location
 }
 
 # 写入 HKLM\Run 自启动键：系统重启后 dictd 随任意用户登录自启，沙箱进程首次输入即可出候选。
 # 用 HKLM（而非 HKCU）是因为本脚本以 #Requires -RunAsAdministrator 运行，提权上下文里 HKCU
-# 指向管理员账户而非实际登录用户；HKLM\Run 对所有用户生效，避开此陷阱。Inno 安装包则用 HKCU\Run。
+# 指向管理员账户而非实际登录用户；HKLM\Run 对所有用户生效，避开此陷阱。NSIS 安装包则用 HKCU\Run。
 $runKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run"
 if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
 New-ItemProperty -Path $runKey -Name "WinFireDictd" -Value "$InstallDir\fire_dictd.exe" -PropertyType String -Force | Out-Null

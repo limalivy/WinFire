@@ -6,7 +6,8 @@
 
 ## 1. TSF TIP（ATL 纯原生 COM，windows/tsf/）
 - 实现 `ITfTextInputProcessorEx`、`ITfKeyEventSink`、`ITfCompositionSink`、`ITfThreadMgrEventSink`。
-- DLL 导出 `DllRegisterServer` 注册 CLSID + Category + 语言 Profile（zh-CN）。
+- DLL 导出 `DllRegisterServer` 注册机器级 CLSID + Category + 语言 Profile（zh-CN），并导出
+  `DllInstall("user")` 管理当前用户的输入法列表。
 - `OnKeyDown`/`OnTestKeyDown` 把 VK_* + 修饰键状态翻译为 `fire::KeyEvent`，交给
   `InputEngine::handle_key()`；返回值决定 `pfEaten`。
 - 用 `ITfComposition` + `ITfInsertAtSelection` 实现组字区与上屏。
@@ -42,23 +43,24 @@
   - 程序文件：`%ProgramFiles%\WinFire\`（fire_tsf.dll、fire_config.exe、tables\）
   - 用户数据：`%APPDATA%\WinFire\`（config.json、user-dict.txt、wb_py_dict.sqlite、statistics.sqlite）
   - 调试日志（仅 Debug 版）：`%LOCALAPPDATA%\WinFire\logs\fire_tsf_<pid>.log`
-- **用户级输入法安装（出现在「替代默认输入法」下拉）**：`DllRegisterServer` 在系统级注册（HKLM
-  的 CTF\TIP + Category）之后，额外调用 `EnableLanguageProfile` / `EnableLanguageProfileByDefault`
-  与 `input.dll!InstallLayoutOrTip`（动态 `LoadLibrary`，签名 `HRESULT WINAPI(LPCWSTR, DWORD)`，
+- **用户级输入法安装（出现在「替代默认输入法」下拉）**：`DllRegisterServer` 只做系统级注册
+  （HKLM 的 CTF\TIP + Category）；`DllInstall(TRUE, "user")` 调用 `EnableLanguageProfile` /
+  `EnableLanguageProfileByDefault` 与 `input.dll!InstallLayoutOrTip`（动态 `LoadLibrary`，签名
+  `HRESULT WINAPI(LPCWSTR, DWORD)`，
   字符串格式 `"<langid十六进制>:<CLSID{大括号}><Profile{大括号}>"`，如 `0804:{...}{...}`），
   把 TIP 写入**当前用户**输入法列表（HKCU）。Windows「设置 → 替代默认输入法」下拉枚举的正是
-  用户级列表，仅系统级注册不会出现在下拉里。`DllUnregisterServer` 与 `CleanupStaleRegistrations`
-  对称调用 `InstallLayoutOrTip(..., ILOT_UNINSTALL=1)` 清理。**`ILOT_UNINSTALL` 不可靠的兜底**：
+  用户级列表，仅系统级注册不会出现在下拉里；`DllInstall(FALSE, "user")` 对称清理用户状态。
+  **`ILOT_UNINSTALL` 不可靠的兜底**：
   该 API 在部分 Windows 版本上无法移除 `HKCU\Software\Microsoft\CTF\SortOrder\AssemblyItem` 与
   `HKCU\Control Panel\International\User Profile` 中的 WinFire 条目，导致卸载后系统设置残留
-  「不可用的输入法」。`DllRegisterServer`/`DllUnregisterServer` 额外调用 `CleanupSortOrderAssemblyItems()`
+  「不可用的输入法」。`DllInstall` 额外调用 `CleanupSortOrderAssemblyItems()`
   与 `CleanupUserProfileInputMethods()` 直接扫描注册表删除匹配 WinFire 基 GUID 前缀的条目
-  （Register 时先清全部再由 `InstallLayoutOrTip(0)` 重新添加当前版本；Unregister 时全清）。
-  `cleanup_now.ps1` / `uninstall.ps1` / `winfire.iss` 均含对称的 PowerShell 兜底清理
-  （防 DLL 已删时 `regsvr32 /u` 失败）。**管理员≠登录用户的限制**：regsvr32
-  以调用者身份运行，`InstallLayoutOrTip` 写入调用者的 HKCU；若以管理员账号提权安装而管理员 ≠
-  登录用户，需登录用户在「设置 → 语言 → 添加键盘」手动添加一次以触发当前用户安装（此为 TSF
-  已知限制，weasel 同样存在，不在代码层解决）。
+  （安装时先清全部再由 `InstallLayoutOrTip(0)` 重新添加当前版本；卸载时全清）。
+  `cleanup_now.ps1` / `uninstall.ps1` / `winfire-maintenance.ps1` 均含对称的 PowerShell 兜底清理
+  （防 DLL 已删时 `regsvr32 /u` 失败）。NSIS 安装器按需启用 `SeDebugPrivilege`，从当前桌面会话的
+  Explorer 复制 medium-integrity token，并在启用 `SeImpersonatePrivilege` 后以该 token 执行
+  `regsvr32 /n /i:user`、初始化 `%APPDATA%`、写 `HKCU\Run` 并启动后台；
+  因此标准用户使用另一管理员账号完成 UAC 凭据提升时，用户阶段仍归属原登录用户。
 
 ## 2. 候选窗（Win32 + GDI+ 自绘，windows/candidate_window/）
 - 无焦点浮窗：`WS_POPUP`，扩展样式 `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，

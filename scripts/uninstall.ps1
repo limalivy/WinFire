@@ -24,6 +24,7 @@ if ($Dlls.Count -gt 0) {
     Push-Location $InstallDir
     try {
         foreach ($d in $Dlls) {
+            & regsvr32 /s /u /n /i:user "$d" 2>&1 | Out-Null
             & regsvr32 /s /u "$d" 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 & rundll32 "$d",DllUnregisterServer 2>&1 | Out-Null
@@ -47,7 +48,7 @@ if (Test-Path $regPath) {
     Write-Host "  [SKIP] Registry key not found" -ForegroundColor DarkGray
 }
 
-# 移除 dictd 自启动项（install.ps1 写 HKLM\Run；Inno 安装包写 HKCU\Run；两处都清保证干净）。
+# 移除 dictd 自启动项（install.ps1 写 HKLM\Run；NSIS 安装包写 HKCU\Run；两处都清保证干净）。
 foreach ($hive in @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
                     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")) {
     if (Get-ItemProperty -Path $hive -Name "WinFireDictd" -ErrorAction SilentlyContinue) {
@@ -57,7 +58,7 @@ foreach ($hive in @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
 }
 
 # 清理用户级 SortOrder\AssemblyItem 中的 WinFire 残留条目。
-# regsvr32 /u 调用 DllUnregisterServer 会清理这些，但如果 DLL 已被删除则无法调用，
+# DllInstall("user") 会清理这些，但如果 DLL 已被删除则无法调用，
 # 此处兜底直接扫描注册表删除，防止残留「不可用的输入法」。
 $clsidPrefix = "8E9F0B21-3C4D-4E5A-9B7C-1F2A3B"
 $sortOrderBase = "HKCU:\Software\Microsoft\CTF\SortOrder\AssemblyItem"
@@ -111,7 +112,7 @@ if (Test-Path $userProfileBase) {
 Write-Host "[3/4] Removing program files..." -ForegroundColor Yellow
 
 # 结束 WinFire 的独立 EXE（dictd 后台 + config/tablebuilder 工具），释放映像占用以便
-# 删除 {app} 目录（与 winfire.iss 的 KillUserExes 对称）。fire_tsf.dll 的映像锁由
+# 删除程序目录（与 winfire-maintenance.ps1 的 Stop-WinFireProcesses 对称）。fire_tsf.dll 的映像锁由
 # 下面的 MoveFileEx 延迟删除处理，不杀宿主进程。
 foreach ($exe in @("fire_dictd.exe","fire_config.exe","tablebuilder.exe")) {
     # 进程不存在时 taskkill 写 stderr，在 $ErrorActionPreference="Stop" 下会被拔高为终止性

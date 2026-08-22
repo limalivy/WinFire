@@ -17,7 +17,7 @@ Windows 平台各层只做「宿主适配 + UI 渲染」。
 | **IPC 协议** | `ipc/` | 命名管道消息的帧头 + payload 编解码（纯 C++17，入 CMake 可测） | 只描述协议字节，不实现传输；传输层（命名管道）仅 Win32，macOS 不编译 |
 | **Windows 平台层** | `windows/` | TSF TIP DLL / 候选窗 / 配置界面 / 后台查字进程 | 业务逻辑下沉内核；本层只做按键翻译、组字区、UI 渲染、IPC 转发 |
 | **词库构建工具** | `tablebuilder/` | 码表 txt → sqlite | 独立 CMake 工程，被安装包与配置工具调用 |
-| **安装/脚本** | `installer/` `scripts/` | Inno Setup 安装包、PowerShell 部署/维护脚本 | 不含业务逻辑 |
+| **安装/脚本** | `installer/` `scripts/` | NSIS 3 安装包、PowerShell 部署/维护脚本 | 不含业务逻辑 |
 
 子目录速查：`windows/tsf/`（ATL TIP DLL）、`windows/candidate_window/`（GDI+ 候选窗）、
 `windows/config/`（纯 Win32 配置 EXE）、`windows/dictd/`（后台查字进程）、`windows/common/`（IPC 常量）。
@@ -30,8 +30,8 @@ TSF 是 in-process DLL，旧版本 DLL 会被宿主进程（Word/Chrome/explorer
 旧文件占用与旧 CLSID 缓存，产生「改了没生效」的假象。
 
 - 版本文件：`VERSION`（不进 git，本地测试用）/ `VERSION.default`（进 git，仅正式发版递增）。
-  三处消费方（`Version.h` / `winfire.iss` / `install.ps1`）**优先读 `VERSION`，回退 `VERSION.default`**。
-- **单点修改**：只改 `VERSION` 一处；**禁止**手改 `Version.h`（构建覆盖）、`winfire.iss`/`install.ps1`（不含字面量）。
+  三处消费方（`Version.h` / `winfire.nsi` / `install.ps1`）**优先读 `VERSION`，回退 `VERSION.default`**。
+- **单点修改**：只改 `VERSION` 一处；**禁止**手改 `Version.h`（构建覆盖）、`winfire.nsi`/`install.ps1`（不含字面量）。
 - 正式发版时把定稿版本写入 `VERSION.default` 并提交；提交前确认 `VERSION` 与 `Version.h` 不在 git 变更中。
 - 完整机制（三消费方派生、CLSID/Profile 侧载、操作步骤）见 [docs/versioning.md](docs/versioning.md) §4。
 
@@ -56,7 +56,7 @@ MSBuild.exe windows\tsf\fire_tsf.vcxproj    /p:Configuration=Release /p:Platform
 MSBuild.exe windows\config\fire_config.vcxproj /p:Configuration=Release /p:Platform=x64
 MSBuild.exe windows\dictd\fire_dictd.vcxproj  /p:Configuration=Release /p:Platform=x64
 
-# 一键安装包（编译三工程 → tablebuilder → 校验词库链 → ISCC）
+# 一键安装包（编译三工程 → tablebuilder → 校验词库链 → MakeNSIS）
 powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
 ```
 
