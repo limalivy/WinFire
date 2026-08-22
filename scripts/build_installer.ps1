@@ -2,20 +2,23 @@
 # winFire Installer Build Script
 #
 # 流程：
+#   构建开始前：解析并校验 VERSION / VERSION.default / -VersionOverride
 #   1. 用 MSBuild 编译 fire_tsf.vcxproj / fire_config.vcxproj / fire_dictd.vcxproj (Release|x64)
 #   2. 用 CMake 构建 tablebuilder.exe 并拷贝到 installer\staging\
 #   3. 校验词库工具链（tablebuilder + 码表 → 临时目录现场构建并验证 wb_py_dict.sqlite 产物）
 #      （不再预构建词库进包：安装时由 NSIS 内嵌维护脚本现场生成）
-#   4. 校验版本号与 NSIS 安装器输入
+#   4. 校验 NSIS 安装器输入
 #   5. 调用 MakeNSIS 编译 installer\winfire.nsi -> dist\WinFire-Setup.exe
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File build_installer.ps1
 #   powershell -ExecutionPolicy Bypass -File build_installer.ps1 -SkipBuild   # 跳过 VS 编译（用现有产物）
+#   powershell -ExecutionPolicy Bypass -File build_installer.ps1 -VersionOverride 0.1.1-rc1
 # ============================================================================
 [CmdletBinding()]
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [string]$VersionOverride
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +27,25 @@ $RepoRoot   = Split-Path -Parent $ScriptDir
 $InstallerDir = Join-Path $RepoRoot "installer"
 $StagingDir    = Join-Path $InstallerDir "staging"
 $DistDir     = Join-Path $RepoRoot "dist"
+. (Join-Path -Path $ScriptDir -ChildPath 'version_helpers.ps1')
+
+if ([string]::IsNullOrWhiteSpace($VersionOverride)) {
+    $versionFile = Join-Path $RepoRoot "VERSION"
+    if (-not (Test-Path $versionFile)) {
+        $versionFile = Join-Path $RepoRoot "VERSION.default"
+    }
+    if (-not (Test-Path $versionFile)) {
+        throw "Neither VERSION nor VERSION.default was found under: $RepoRoot"
+    }
+    $versionSource = $versionFile
+    $versionText = (Get-Content $versionFile -Raw).Trim()
+}
+else {
+    $versionSource = '-VersionOverride'
+    $versionText = $VersionOverride.Trim()
+}
+$versionInfo = Get-WinFireVersionInfo -Version $versionText
+$version = $versionInfo.Version
 
 function Write-Step($msg) {
     Write-Host ""
@@ -70,7 +92,7 @@ if (-not $SkipBuild) {
     foreach ($p in $projects) {
         $proj = Join-Path $RepoRoot $p
         Write-Host "  Building $p ..." -ForegroundColor Yellow
-        & $msbuild $proj /p:Configuration=Release /p:Platform=x64 /m /v:minimal /nologo
+        & $msbuild $proj /p:Configuration=Release /p:Platform=x64 "/p:FireVersion=$version" /m /v:minimal /nologo
         if ($LASTEXITCODE -ne 0) { throw "Build failed: $p" }
     }
     Write-Host "  [OK] VS projects built" -ForegroundColor Green
@@ -145,27 +167,9 @@ Write-Host "  [OK] Toolchain verified (verify db: $verifySize bytes)" -Foregroun
 Remove-Item $verifyDb -Force -ErrorAction SilentlyContinue
 
 # ============================================================================
-# 4. 校验版本号与 NSIS 安装器输入
+# 4. 校验 NSIS 安装器输入
 # ============================================================================
 Write-Step "[4/5] Validating installer inputs"
-
-$versionFile = Join-Path $RepoRoot "VERSION"
-if (-not (Test-Path $versionFile)) {
-    $versionFile = Join-Path $RepoRoot "VERSION.default"
-}
-if (-not (Test-Path $versionFile)) {
-    throw "Neither VERSION nor VERSION.default was found under: $RepoRoot"
-}
-$version = (Get-Content $versionFile -Raw).Trim()
-$versionMatch = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)$')
-if (-not $versionMatch.Success) {
-    throw "Invalid version '$version' in $versionFile (expected MAJOR.MINOR.PATCH)"
-}
-foreach ($versionPart in $versionMatch.Groups[1..3]) {
-    if ([int]$versionPart.Value -gt 255) {
-        throw "Invalid version '$version': every component must be <= 255"
-    }
-}
 
 $installerInputs = @(
     (Join-Path $InstallerDir "winfire.nsi"),
@@ -178,7 +182,7 @@ foreach ($installerInput in $installerInputs) {
         throw "Installer input not found: $installerInput"
     }
 }
-Write-Host "  [OK] Version: $version ($versionFile)" -ForegroundColor Green
+Write-Host "  [OK] Version: $version ($versionSource; PE $($versionInfo.FileVersion))" -ForegroundColor Green
 Write-Host "  [OK] NSIS sources and resources found" -ForegroundColor Green
 
 # ============================================================================
@@ -201,7 +205,7 @@ if (-not (Test-Path $DistDir)) {
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 }
 
-& $makeNsis /V2 /WX /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" $nsiFile 2>&1 |
+& $makeNsis /V2 /WX /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" "/DAPP_FILE_VERSION=$($versionInfo.FileVersion)" $nsiFile 2>&1 |
     ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
 if ($LASTEXITCODE -ne 0) { throw "MakeNSIS compilation failed" }
 

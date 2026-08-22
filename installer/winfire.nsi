@@ -2,7 +2,7 @@
 ; WinFire NSIS 3 installer
 ;
 ; Build through scripts\build_installer.ps1. The build script passes
-; APP_VERSION from VERSION (falling back to VERSION.default).
+; APP_VERSION and numeric APP_FILE_VERSION come from build_installer.ps1.
 ; ============================================================================
 
 Unicode true
@@ -13,6 +13,9 @@ Unicode true
 
 !ifndef APP_VERSION
   !error "APP_VERSION is required (use scripts\\build_installer.ps1)"
+!endif
+!ifndef APP_FILE_VERSION
+  !error "APP_FILE_VERSION is required (use scripts\\build_installer.ps1)"
 !endif
 
 !cd "${__FILEDIR__}"
@@ -47,7 +50,7 @@ ShowInstDetails show
 ShowUninstDetails show
 BrandingText "WinFire · NSIS 3"
 
-VIProductVersion "${APP_VERSION}.0"
+VIProductVersion "${APP_FILE_VERSION}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} 安装程序"

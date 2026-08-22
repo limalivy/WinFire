@@ -29,7 +29,8 @@ TSF 是 in-process DLL，旧版本 DLL 会被宿主进程（Word/Chrome/explorer
 **每次产出可安装/可注册构建物用于测试前，必须先递增 `VERSION`**（通常 +PATCH），否则会命中
 旧文件占用与旧 CLSID 缓存，产生「改了没生效」的假象。
 
-- 版本文件：`VERSION`（不进 git，本地测试用）/ `VERSION.default`（进 git，仅正式发版递增）。
+- 版本文件：`VERSION`（不进 git，本地测试用）/ `VERSION.default`（进 git，仅正式发版递增）；
+  格式为 `MAJOR.MINOR.PATCH` 或 `MAJOR.MINOR.PATCH-rcN`（仅 ASCII 数字且无前导零；`N=1..127`，三段数字均 `<=255`）。
   三处消费方（`Version.h` / `winfire.nsi` / `install.ps1`）**优先读 `VERSION`，回退 `VERSION.default`**。
 - **单点修改**：只改 `VERSION` 一处；**禁止**手改 `Version.h`（构建覆盖）、`winfire.nsi`/`install.ps1`（不含字面量）。
 - 正式发版时把定稿版本写入 `VERSION.default` 并提交；提交前确认 `VERSION` 与 `Version.h` 不在 git 变更中。

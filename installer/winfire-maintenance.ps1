@@ -1145,7 +1145,7 @@ function Get-TsfRegistrationIdentity {
 
     $taskVersionMatch = [regex]::Match(
         $TsfDllName,
-        '^fire_tsf_(\d+)\.(\d+)\.(\d+)\.dll$')
+        '^fire_tsf_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc([1-9][0-9]*))?\.dll$')
     if (-not $taskVersionMatch.Success) {
         throw "Cannot derive TSF registration identity from: $TsfDllName"
     }
@@ -1161,10 +1161,22 @@ function Get-TsfRegistrationIdentity {
         }
     }
 
+    $taskRcNumber = if ($taskVersionMatch.Groups[4].Success) {
+        [int]$taskVersionMatch.Groups[4].Value
+    }
+    else {
+        0
+    }
+    if ($taskRcNumber -gt 127) {
+        throw "TSF release candidate number is out of GUID range: $TsfDllName"
+    }
+
     $taskVersionSuffix = '{0:X2}{1:X2}{2:X2}' -f $taskVersionParts[0], $taskVersionParts[1], $taskVersionParts[2]
+    $taskClsidChannel = if ($taskRcNumber -ne 0) { 0x80 -bor $taskRcNumber } else { 0x3B }
+    $taskProfileChannel = if ($taskRcNumber -ne 0) { 0x80 -bor $taskRcNumber } else { 0x2A }
     return [PSCustomObject]@{
-        Clsid = "{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B$taskVersionSuffix}"
-        Profile = "{A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A$taskVersionSuffix}"
+        Clsid = ('{{8E9F0B21-3C4D-4E5A-9B7C-1F2A{0:X2}{1}}}' -f $taskClsidChannel, $taskVersionSuffix)
+        Profile = ('{{A1B2C3D4-E5F6-4A7B-8C9D-0E1F{0:X2}{1}}}' -f $taskProfileChannel, $taskVersionSuffix)
     }
 }
 
@@ -1370,7 +1382,7 @@ function Remove-RegistryChildrenByPrefix {
     }
 
     foreach ($taskRegistryChild in @(Get-ChildItem -LiteralPath $BasePath -ErrorAction SilentlyContinue)) {
-        if ($taskRegistryChild.PSChildName -like '{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B*') {
+        if ($taskRegistryChild.PSChildName -like '{8E9F0B21-3C4D-4E5A-9B7C-1F2A*') {
             Remove-Item -LiteralPath $taskRegistryChild.PSPath -Recurse -Force -ErrorAction Stop
             Write-Output "Removed registration: $($taskRegistryChild.PSPath)"
         }
@@ -1393,7 +1405,7 @@ function Clear-WinFireCurrentUserRegistrationResidue {
                         $null
                     }
                     if ($null -ne $taskClsidProperty -and
-                        $taskClsidProperty.Value -match '8E9F0B21-3C4D-4E5A-9B7C-1F2A3B') {
+                        $taskClsidProperty.Value -match '8E9F0B21-3C4D-4E5A-9B7C-1F2A') {
                         Remove-Item -LiteralPath $taskEntryKey.PSPath -Force -ErrorAction Stop
                         Write-Output "Removed SortOrder entry: $($taskEntryKey.PSPath)"
                     }
@@ -1410,7 +1422,7 @@ function Clear-WinFireCurrentUserRegistrationResidue {
                 continue
             }
             foreach ($taskValueName in @($taskRegistryKey.Property)) {
-                if ($taskValueName -match '8E9F0B21-3C4D-4E5A-9B7C-1F2A3B') {
+                if ($taskValueName -match '8E9F0B21-3C4D-4E5A-9B7C-1F2A') {
                     Remove-ItemProperty -LiteralPath $taskLanguageKey.PSPath -Name $taskValueName -Force -ErrorAction Stop
                     Write-Output "Removed user-profile input method: $taskValueName"
                 }
@@ -1539,7 +1551,7 @@ function Complete-Install {
     )
 
     if ([System.IO.Path]::GetFileName($TsfDllName) -ne $TsfDllName -or
-        $TsfDllName -notmatch '^fire_tsf_\d+\.\d+\.\d+\.dll$') {
+        $TsfDllName -notmatch '^fire_tsf_(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc[1-9][0-9]*)?\.dll$') {
         throw "Invalid current TSF DLL name: $TsfDllName"
     }
 

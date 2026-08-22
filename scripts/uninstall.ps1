@@ -60,7 +60,7 @@ foreach ($hive in @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
 # 清理用户级 SortOrder\AssemblyItem 中的 WinFire 残留条目。
 # DllInstall("user") 会清理这些，但如果 DLL 已被删除则无法调用，
 # 此处兜底直接扫描注册表删除，防止残留「不可用的输入法」。
-$clsidPrefix = "8E9F0B21-3C4D-4E5A-9B7C-1F2A3B"
+$clsidPrefix = "8E9F0B21-3C4D-4E5A-9B7C-1F2A"
 $sortOrderBase = "HKCU:\Software\Microsoft\CTF\SortOrder\AssemblyItem"
 if (Test-Path $sortOrderBase) {
     $cleaned = $false
@@ -93,7 +93,7 @@ if (Test-Path $userProfileBase) {
         if ($key) {
             $toRemove = @()
             foreach ($valName in $key.Property) {
-                if ($valName -like "*{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B*") {
+                if ($valName -like "*{8E9F0B21-3C4D-4E5A-9B7C-1F2A*") {
                     $toRemove += $valName
                 }
             }

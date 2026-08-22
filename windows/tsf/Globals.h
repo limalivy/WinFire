@@ -17,20 +17,22 @@ void FireAtlModuleTerm();
 // 旧 DLL 文件由仍在运行的宿主进程持有直至释放（配合安装器的版本化文件名 +
 // 旧文件延迟删除），避免 in-process DLL 被占用导致无法覆盖/更新。
 //
-// 版本号「单一来源」：仓库根目录的 VERSION 文件（形如 0.1.0）。
-// FIRE_VER_MAJOR/MINOR/PATCH 与 FIRE_VER_STRING 由构建期从 VERSION 生成的
-// Version.h 提供（见 fire_tsf.vcxproj 的 GenerateVersionHeader 目标）。
-// 发版/测试更新版本时只改 VERSION 一处，切勿在此手写版本号（详见 AGENTS.md）。
+// 版本号「单一来源」：仓库根目录的 VERSION 文件（形如 0.1.0 或 0.1.0-rc1）。
+// FIRE_VER_* 由构建期从 VERSION 生成的 Version.h 提供（见 fire_tsf.vcxproj
+// 的 GenerateVersionHeader 目标）。RC 序号另占一个通道字节，避免 RC 与正式版
+// 或不同 RC 之间复用 TSF 注册身份。
+// 本地测试更新版本时只改 VERSION；CI 可传 FireVersion。切勿在此手写版本号
+// （详见 AGENTS.md）。
 // ---------------------------------------------------------------------------
 #include "Version.h"
 
 // 微火输入法 Text Service 的 CLSID（正式发布前请把下方 Globals.cpp 中的基 GUID
-// 用 guidgen 重新生成为你自己的唯一值；最后 3 字节由版本号派生，勿手动占用）。
-// 基 GUID {8E9F0B21-3C4D-4E5A-9B7C-1F2A3B4C????}
+// 用 guidgen 重新生成为你自己的唯一值；最后 4 字节由通道与版本号派生，勿手动占用）。
+// GUID 前缀 {8E9F0B21-3C4D-4E5A-9B7C-1F2A}
 extern const CLSID CLSID_FireTextService;
 
 // 语言栏/Profile GUID（同样按版本派生，随 CLSID 一起侧载）
-// 基 GUID {A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B????}
+// GUID 前缀 {A1B2C3D4-E5F6-4A7B-8C9D-0E1F}
 extern const GUID GUID_FireProfile;
 
 // 组字显示属性 GUID（用于 marked text 高亮）

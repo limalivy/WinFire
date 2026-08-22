@@ -135,7 +135,8 @@ static void InstallLayoutOrTipForUser(REFCLSID clsid, REFGUID profile, DWORD dwF
 }
 
 // 检查 CLSID 是否匹配 WinFire 基 GUID 模式。
-// CLSID 最后 3 字节由版本号派生，前 13 字节为哨兵值，用于识别所有版本的 WinFire。
+// CLSID 最后 4 字节由发布通道与版本号派生，前 12 字节为哨兵值，
+// 用于识别正式版和 RC 在内的所有 WinFire 版本。
 static bool IsWinFireBaseClsid(REFCLSID clsid) {
     return clsid.Data1 == 0x8e9f0b21 &&
            clsid.Data2 == 0x3c4d &&
@@ -143,8 +144,7 @@ static bool IsWinFireBaseClsid(REFCLSID clsid) {
            clsid.Data4[0] == 0x9b &&
            clsid.Data4[1] == 0x7c &&
            clsid.Data4[2] == 0x1f &&
-           clsid.Data4[3] == 0x2a &&
-           clsid.Data4[4] == 0x3b;
+           clsid.Data4[3] == 0x2a;
 }
 
 static bool IsWinFireBaseProfileGuid(REFGUID guid) {
@@ -154,8 +154,7 @@ static bool IsWinFireBaseProfileGuid(REFGUID guid) {
            guid.Data4[0] == 0x8c &&
            guid.Data4[1] == 0x9d &&
            guid.Data4[2] == 0x0e &&
-           guid.Data4[3] == 0x1f &&
-           guid.Data4[4] == 0x2a;
+           guid.Data4[3] == 0x1f;
 }
 
 static bool IsEqualGuid(REFGUID a, REFGUID b) {
@@ -295,8 +294,8 @@ static void CleanupUserProfileInputMethods() {
                       0, KEY_READ, &hUserProfile) != ERROR_SUCCESS)
         return;
 
-    // WinFire CLSID 哨兵前缀（{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B），匹配所有版本
-    const wchar_t kWinFireClsidPrefix[] = L"{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B";
+    // WinFire CLSID 哨兵前缀（不含发布通道与版本字节），匹配正式版与所有 RC。
+    const wchar_t kWinFireClsidPrefix[] = L"{8E9F0B21-3C4D-4E5A-9B7C-1F2A";
 
     // 枚举语言子键（如 "zh-Hans-CN", "en-US"）
     for (int langIdx = 0; ; ++langIdx) {

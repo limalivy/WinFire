@@ -13,8 +13,8 @@ Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
 
 # WinFire 基 GUID 哨兵：CLSID 的 Data4 前 5 字节 + Data1/Data2/Data3
-# {8E9F0B21-3C4D-4E5A-9B7C-1F2A-3B__-____-____}
-$clsidPrefix = "8E9F0B21-3C4D-4E5A-9B7C-1F2A3B"
+# {8E9F0B21-3C4D-4E5A-9B7C-1F2A-____-____-____}
+$clsidPrefix = "8E9F0B21-3C4D-4E5A-9B7C-1F2A"
 $installDir   = "$env:ProgramFiles\WinFire"
 
 # ---- 1. regsvr32 /u 所有已安装的 DLL ----
@@ -119,7 +119,7 @@ if (Test-Path $userProfileBase) {
         if ($key) {
             $toRemove = @()
             foreach ($valName in $key.Property) {
-                if ($valName -like "*{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B*") {
+                if ($valName -like "*{8E9F0B21-3C4D-4E5A-9B7C-1F2A*") {
                     $toRemove += $valName
                 }
             }
@@ -287,7 +287,7 @@ if (Test-Path $userProfileBase) {
         $key = Get-Item $langKey.PSPath -ErrorAction SilentlyContinue
         if ($key) {
             foreach ($valName in $key.Property) {
-                if ($valName -like "*{8E9F0B21-3C4D-4E5A-9B7C-1F2A3B*") {
+                if ($valName -like "*{8E9F0B21-3C4D-4E5A-9B7C-1F2A*") {
                     $left += "UserProfile\$($langKey.PSChildName)\$valName"
                 }
             }

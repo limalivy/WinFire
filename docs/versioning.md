@@ -90,8 +90,9 @@ NSIS 原生卸载器会先复制自身到临时目录，直接调用 `uninstall.
 
 ## 4. 版本号管理（单一来源 + 强制约束）
 
-**单一来源（Single Source of Truth）**：仓库根目录的版本文件（纯文本，形如 `0.1.0`，
-`MAJOR.MINOR.PATCH` 三段，各段必须 `<= 255`）。分两个文件以兼顾「单点修改」与「不频繁污染 git」：
+**单一来源（Single Source of Truth）**：仓库根目录的版本文件。正式版形如 `0.1.0`；RC 可写成
+`0.1.1-rc1`（支持 `rc1`–`rc127`）。仅允许 ASCII 数字且不允许前导零，三段数字均需 `<= 255`。分两个文件以兼顾「单点修改」
+与「不频繁污染 git」：
 
 - `VERSION`（**不纳入 git**，见 `.gitignore`）：本地测试用的工作版本，可频繁递增，不产生提交噪音。
 - `VERSION.default`（**纳入 git**）：基线版本，仅在**正式发版**时递增并提交。
@@ -101,8 +102,8 @@ NSIS 原生卸载器会先复制自身到临时目录，直接调用 `uninstall.
 
 | 消费方 | 派生机制 | 说明 |
 |--------|----------|------|
-| `windows/tsf/Version.h`（`FIRE_VER_MAJOR/MINOR/PATCH`、`FIRE_VER_STRING`） | `fire_tsf.vcxproj` 的 `GenerateVersionHeader` 目标在 `ClCompile` 前读版本文件生成 | 生成产物，**不纳入版本控制**（已 `.gitignore`）；`Globals.h` 只 `#include "Version.h"`。CLSID/Profile GUID 末 3 字节由此派生（侧载升级）。 |
-| `installer/winfire.nsi`（`APP_VERSION`） | `build_installer.ps1` 读取版本文件后通过 `/DAPP_VERSION=<VERSION>` 传给 MakeNSIS | DLL 版本化文件名 `fire_tsf_<VERSION>.dll`、产品版本、卸载注册表 DisplayVersion 均取自此。 |
+| `windows/tsf/Version.h`（`FIRE_VER_*`） | `fire_tsf.vcxproj` 的 `GenerateVersionHeader` 目标在 `ClCompile` 前调用 `generate_version_header.ps1` | 生成产物，**不纳入版本控制**（已 `.gitignore`）。正式版沿用原 GUID；RC 额外用通道字节编码 `rcN`，使 RC1、RC2 与正式版互不复用 CLSID/Profile。 |
+| `installer/winfire.nsi`（`APP_VERSION` / `APP_FILE_VERSION`） | `build_installer.ps1` 解析版本后传给 MakeNSIS | 展示版本和 DLL 文件名保留 `-rcN`；PE 数字版本映射为 `MAJOR.MINOR.PATCH.N`，正式版第四段为 `0`。 |
 | `scripts/install.ps1`（`$Version`） | 运行时 `Get-Content <RepoRoot>\VERSION`（回退 `VERSION.default`） | 直接部署脚本的版本化 DLL 文件名。 |
 
 三处均在两文件都缺失/为空时报错中止，确保不会静默用到过期版本号。
@@ -124,7 +125,7 @@ NSIS 原生卸载器会先复制自身到临时目录，直接调用 `uninstall.
 ### 更新版本号操作步骤
 
 ```text
-1. 本地测试：编辑 VERSION（如 0.1.0 -> 0.1.1），此文件不进 git。
+1. 本地测试：编辑 VERSION（如 0.1.0 -> 0.1.1，或 0.1.1-rc1 -> 0.1.1-rc2），此文件不进 git。
    正式发版：同步把定稿版本写入 VERSION.default 并提交。三段均需 <= 255。
 2. 重新构建：
    - 内核回归：cmake --build build && (cd build && ctest --output-on-failure)

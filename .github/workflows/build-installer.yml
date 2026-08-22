@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '发版版本号（例如 0.1.0，对应的 tag 为 v0.1.0）'
+        description: '发版版本号（例如 0.1.0 或 0.1.1-rc1）'
         required: true
 
 permissions:
@@ -47,22 +47,24 @@ jobs:
       - name: Determine version
         id: set-version
         shell: pwsh
+        env:
+          WINFIRE_EVENT_NAME: ${{ github.event_name }}
+          WINFIRE_REQUESTED_VERSION: ${{ github.event.inputs.version }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $ver = "${{ github.event.inputs.version }}"
+          if ($env:WINFIRE_EVENT_NAME -eq "workflow_dispatch") {
+            $ver = $env:WINFIRE_REQUESTED_VERSION
           } else {
             $verFile = "VERSION.default"
             if (-not (Test-Path $verFile)) { throw "VERSION.default not found" }
             $ver = (Get-Content $verFile -Raw).Trim()
           }
-          if (-not $ver) { throw "Version is empty" }
-          # build_installer.ps1 and the TSF Version.h generator both prefer
-          # the local VERSION file. Materialize the selected release version
-          # so a manual dispatch cannot produce a package whose internal
-          # version differs from its file name and release tag.
-          Set-Content -LiteralPath "VERSION" -Value $ver -Encoding ascii -NoNewline
+          . .\scripts\version_helpers.ps1
+          $versionInfo = Get-WinFireVersionInfo -Version $ver
+          $ver = $versionInfo.Version
+          $prerelease = $versionInfo.IsPrerelease.ToString().ToLowerInvariant()
           Write-Host "version=$ver"
-          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$ver"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "prerelease=$prerelease"
 
       - name: Install NSIS 3
         run: choco install nsis --version=3.12.0 --no-progress -y
@@ -77,12 +79,16 @@ jobs:
 
       - name: Build Installer
         shell: pwsh
-        run: .\scripts\build_installer.ps1
+        env:
+          WINFIRE_VERSION: ${{ steps.set-version.outputs.version }}
+        run: .\scripts\build_installer.ps1 -VersionOverride $env:WINFIRE_VERSION
 
       - name: Rename installer with version
         shell: pwsh
+        env:
+          WINFIRE_VERSION: ${{ steps.set-version.outputs.version }}
         run: |
-          $ver = "${{ steps.set-version.outputs.version }}"
+          $ver = $env:WINFIRE_VERSION
           $src = "dist\WinFire-Setup.exe"
           $dst = "dist\WinFire-Setup-v$ver.exe"
           if (-not (Test-Path $src)) { throw "Installer not found: $src" }
@@ -100,6 +106,6 @@ jobs:
             自动构建于 GitHub Actions。
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.set-version.outputs.prerelease == 'true' }}
           files: dist/WinFire-Setup-v${{ steps.set-version.outputs.version }}.exe
           fail_on_unmatched_files: true
