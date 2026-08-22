@@ -575,7 +575,22 @@ namespace WinFireInstaller
 '@
 
 if (-not ('WinFireInstaller.NativeMethods' -as [type])) {
-    Add-Type -TypeDefinition $NativeSource
+    # NSIS extracts its native System.dll plugin beside this script and starts
+    # Windows PowerShell with that directory as the working directory. The
+    # .NET Framework compiler used by Add-Type otherwise mistakes the plugin
+    # for its managed System.dll reference and fails with BadImageFormat.
+    $taskOriginalPowerShellLocation = Get-Location
+    $taskOriginalProcessDirectory = [Environment]::CurrentDirectory
+    $taskFrameworkDirectory = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+    try {
+        Set-Location -LiteralPath $taskFrameworkDirectory
+        [Environment]::CurrentDirectory = $taskFrameworkDirectory
+        Add-Type -TypeDefinition $NativeSource
+    }
+    finally {
+        [Environment]::CurrentDirectory = $taskOriginalProcessDirectory
+        Set-Location -LiteralPath $taskOriginalPowerShellLocation.Path
+    }
 }
 
 function Get-SafeDirectoryPath {
