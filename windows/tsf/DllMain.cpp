@@ -112,26 +112,30 @@ static void GuidToString(REFGUID guid, wchar_t* out /*[40]*/) {
 #ifndef ILOT_UNINSTALL
 #define ILOT_UNINSTALL 0x00000001
 #endif
-typedef HRESULT(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
+typedef BOOL(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
 
-// 构造 InstallLayoutOrTip 所需的字符串 "<langid十六进制小写>:<CLSID{带大括号}><Profile{带大括号}>"。
+// 构造 InstallLayoutOrTip 所需的字符串 "0x<langid十六进制>:<CLSID{带大括号}><Profile{带大括号}>;"。
 // CLSID/Profile 经 GuidToString(StringFromGUID2) 输出已自带大括号，与 weasel 字面量格式一致。
-static void InstallLayoutOrTipForUser(REFCLSID clsid, REFGUID profile, DWORD dwFlags) {
+static HRESULT InstallLayoutOrTipForUser(REFCLSID clsid, REFGUID profile, DWORD dwFlags) {
     wchar_t clsidStr[40] = {0};
     wchar_t profileStr[40] = {0};
-    wchar_t langidStr[8] = {0};
+    wchar_t langidStr[10] = {0};
     GuidToString(clsid, clsidStr);
     GuidToString(profile, profileStr);
-    wsprintfW(langidStr, L"%04x", FIRE_LANGID);
-    std::wstring psz = std::wstring(langidStr) + L":" + clsidStr + profileStr;
+    wsprintfW(langidStr, L"0x%04x", FIRE_LANGID);
+    std::wstring psz = std::wstring(langidStr) + L":" + clsidStr + profileStr + L";";
 
     HMODULE hInput = LoadLibraryW(L"input.dll");
-    if (!hInput) return;  // 老系统/Server 无此 DLL，静默失败不阻断系统级注册
+    if (!hInput) return HRESULT_FROM_WIN32(GetLastError());
     auto pfn = (PTF_INSTALLLAYOUTORTIP)GetProcAddress(hInput, "InstallLayoutOrTip");
-    if (pfn) {
-        (*pfn)(psz.c_str(), dwFlags);
+    if (!pfn) {
+        DWORD error = GetLastError();
+        FreeLibrary(hInput);
+        return HRESULT_FROM_WIN32(error);
     }
+    BOOL succeeded = (*pfn)(psz.c_str(), dwFlags);
     FreeLibrary(hInput);
+    return succeeded ? S_OK : E_FAIL;
 }
 
 // 检查 CLSID 是否匹配 WinFire 基 GUID 模式。
@@ -396,8 +400,7 @@ static HRESULT RegisterUserProfileForCurrentUser() {
     profiles->EnableLanguageProfileByDefault(CLSID_FireTextService, FIRE_LANGID,
                                              GUID_FireProfile, TRUE);
 
-    InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, 0);
-    return S_OK;
+    return InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, 0);
 }
 
 static HRESULT UnregisterUserProfileForCurrentUser() {
@@ -411,7 +414,9 @@ static HRESULT UnregisterUserProfileForCurrentUser() {
         profiles->EnableLanguageProfile(CLSID_FireTextService, FIRE_LANGID,
                                         GUID_FireProfile, FALSE);
     }
-    InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, ILOT_UNINSTALL);
+    // Direct registry cleanup above is authoritative because ILOT_UNINSTALL is
+    // unreliable on some Windows builds; keep this call best-effort.
+    (void)InstallLayoutOrTipForUser(CLSID_FireTextService, GUID_FireProfile, ILOT_UNINSTALL);
     return S_OK;
 }
 

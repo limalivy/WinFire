@@ -19,6 +19,7 @@ param(
     [string]$UserDataDir,
     [string]$LocalDataDir,
     [string]$CurrentTsfDll,
+    [string]$ResultFile,
     [switch]$Purge
 )
 
@@ -115,10 +116,24 @@ namespace WinFireInstaller
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool MoveFileEx(
+        private static extern bool MoveFileEx(
             string existingFileName,
             string newFileName,
             uint flags);
+
+        public static int ScheduleDeleteOnReboot(string existingPath)
+        {
+            return MoveFileEx(existingPath, null, 4)
+                ? 0
+                : Marshal.GetLastWin32Error();
+        }
+
+        public static int ScheduleReplaceOnReboot(string existingPath, string destinationPath)
+        {
+            return MoveFileEx(existingPath, destinationPath, 5)
+                ? 0
+                : Marshal.GetLastWin32Error();
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(
@@ -483,6 +498,47 @@ namespace WinFireInstaller
             return commandLine;
         }
 
+        private static string BuildArgumentList(string[] arguments)
+        {
+            StringBuilder commandLine = new StringBuilder();
+            if (arguments != null)
+            {
+                foreach (string argument in arguments)
+                {
+                    if (commandLine.Length > 0)
+                    {
+                        commandLine.Append(' ');
+                    }
+                    commandLine.Append(QuoteArgument(argument));
+                }
+            }
+            return commandLine.ToString();
+        }
+
+        public static int RunNativeProcess(
+            string filePath,
+            string[] arguments,
+            string workingDirectory)
+        {
+            ProcessStartInfo startInfo = new ProcessStartInfo();
+            startInfo.FileName = filePath;
+            startInfo.Arguments = BuildArgumentList(arguments);
+            startInfo.WorkingDirectory = workingDirectory;
+            startInfo.UseShellExecute = false;
+            startInfo.CreateNoWindow = true;
+
+            using (Process process = new Process())
+            {
+                process.StartInfo = startInfo;
+                if (!process.Start())
+                {
+                    throw new InvalidOperationException("Native process did not start: " + filePath);
+                }
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+        }
+
         public static int RunAsInteractiveUser(
             string filePath,
             string[] arguments,
@@ -642,12 +698,13 @@ function Invoke-NativeProcess {
         [string[]]$ArgumentList = @()
     )
 
-    $taskNativeOutput = & $FilePath @ArgumentList
-    $taskNativeExitCode = $LASTEXITCODE
-    foreach ($taskOutputLine in @($taskNativeOutput)) {
-        Write-Host $taskOutputLine
-    }
-    return $taskNativeExitCode
+    # Windows PowerShell does not wait for GUI-subsystem executables such as
+    # regsvr32 when invoked with &, so $LASTEXITCODE can be unset or stale.
+    # Process.WaitForExit gives every native tool the real exit code.
+    return [WinFireInstaller.NativeMethods]::RunNativeProcess(
+        $FilePath,
+        $ArgumentList,
+        [Environment]::CurrentDirectory)
 }
 
 function Get-InteractiveUserContext {
@@ -734,6 +791,43 @@ function Get-WinFireMachineMetadataValue {
     }
 }
 
+function Write-MaintenanceFailureResult {
+    param(
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return
+    }
+
+    try {
+        $taskResultPath = [System.IO.Path]::GetFullPath($Path)
+        $taskExpectedDirectory = [System.IO.Path]::GetFullPath(
+            (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'WinFire'))
+        $taskResultDirectory = [System.IO.Path]::GetDirectoryName($taskResultPath)
+        $taskResultFileName = [System.IO.Path]::GetFileName($taskResultPath)
+        if (-not [string]::Equals(
+            $taskResultDirectory,
+            $taskExpectedDirectory,
+            [System.StringComparison]::OrdinalIgnoreCase) -or
+            $taskResultFileName -notmatch '^maintenance-result-[0-9a-f]{32}\.txt$') {
+            return
+        }
+
+        [void][System.IO.Directory]::CreateDirectory($taskResultDirectory)
+        [System.IO.File]::WriteAllText(
+            $taskResultPath,
+            $Message,
+            [System.Text.UTF8Encoding]::new($false))
+    }
+    catch {
+        # Diagnostics must never hide the original maintenance failure.
+    }
+}
+
 function Invoke-InteractiveUserMaintenance {
     param(
         [Parameter(Mandatory = $true)]
@@ -769,14 +863,39 @@ function Invoke-InteractiveUserMaintenance {
         $taskArguments += @('-CurrentTsfDll', $TsfDllName)
     }
 
-    $taskExitCode = [WinFireInstaller.NativeMethods]::RunAsInteractiveUser(
-        $taskPowerShellPath,
-        $taskArguments,
-        $ApplicationDirectory,
-        $true,
-        $false)
-    if ($taskExitCode -ne 0) {
-        throw "Interactive-user maintenance '$UserAction' failed (exit code $taskExitCode)"
+    $taskResultFile = ''
+    $taskLocalDataDirectory = Get-WinFireMachineMetadataValue -Name 'LocalDataDir'
+    if (-not [string]::IsNullOrWhiteSpace($taskLocalDataDirectory)) {
+        $taskLocalDataDirectory = Get-SafeDirectoryPath -Path $taskLocalDataDirectory -Description 'interactive-user local-data directory'
+        $taskResultFile = Join-Path -Path $taskLocalDataDirectory -ChildPath (
+            'maintenance-result-' + [guid]::NewGuid().ToString('N') + '.txt')
+        $taskArguments += @('-ResultFile', $taskResultFile)
+    }
+
+    try {
+        $taskExitCode = [WinFireInstaller.NativeMethods]::RunAsInteractiveUser(
+            $taskPowerShellPath,
+            $taskArguments,
+            $ApplicationDirectory,
+            $true,
+            $false)
+        if ($taskExitCode -ne 0) {
+            $taskFailureDetail = ''
+            if (-not [string]::IsNullOrWhiteSpace($taskResultFile) -and
+                (Test-Path -LiteralPath $taskResultFile -PathType Leaf)) {
+                $taskFailureDetail = [System.IO.File]::ReadAllText($taskResultFile).Trim()
+            }
+            if (-not [string]::IsNullOrWhiteSpace($taskFailureDetail)) {
+                throw "Interactive-user maintenance '$UserAction' failed (exit code $taskExitCode): $taskFailureDetail"
+            }
+            throw "Interactive-user maintenance '$UserAction' failed (exit code $taskExitCode)"
+        }
+    }
+    finally {
+        if (-not [string]::IsNullOrWhiteSpace($taskResultFile) -and
+            (Test-Path -LiteralPath $taskResultFile -PathType Leaf)) {
+            Remove-Item -LiteralPath $taskResultFile -Force -ErrorAction SilentlyContinue
+        }
     }
     Write-Output "Interactive-user maintenance completed: $UserAction"
 }
@@ -975,9 +1094,8 @@ function Remove-FileOrDefer {
         return
     }
     catch {
-        $taskDeferred = [WinFireInstaller.NativeMethods]::MoveFileEx($Path, $null, 4)
-        if (-not $taskDeferred) {
-            $taskNativeError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        $taskNativeError = [WinFireInstaller.NativeMethods]::ScheduleDeleteOnReboot($Path)
+        if ($taskNativeError -ne 0) {
             throw "Could not delete or defer '$Path' (Win32 error $taskNativeError)"
         }
         $script:taskRebootRequired = $true
@@ -1001,9 +1119,8 @@ function Remove-DirectoryOrDefer {
         return
     }
     catch {
-        $taskDeferred = [WinFireInstaller.NativeMethods]::MoveFileEx($Path, $null, 4)
-        if (-not $taskDeferred) {
-            $taskNativeError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        $taskNativeError = [WinFireInstaller.NativeMethods]::ScheduleDeleteOnReboot($Path)
+        if ($taskNativeError -ne 0) {
             throw "Could not remove or defer directory '$Path' (Win32 error $taskNativeError)"
         }
         $script:taskRebootRequired = $true
@@ -1062,12 +1179,10 @@ function Promote-StagedExecutable {
         # MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT. Keeping the
         # new image under a versioned pending name lets installation continue
         # even if the running old EXE cannot release its image lock.
-        $taskDeferred = [WinFireInstaller.NativeMethods]::MoveFileEx(
+        $taskNativeError = [WinFireInstaller.NativeMethods]::ScheduleReplaceOnReboot(
             $StagedPath,
-            $DestinationPath,
-            5)
-        if (-not $taskDeferred) {
-            $taskNativeError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            $DestinationPath)
+        if ($taskNativeError -ne 0) {
             throw "Could not schedule replacement '$DestinationPath' (Win32 error $taskNativeError)"
         }
         $script:taskRebootRequired = $true
@@ -1780,6 +1895,11 @@ try {
     }
 }
 catch {
+    $taskFailureDetail = $_.Exception.Message
+    if (-not [string]::IsNullOrWhiteSpace($_.ScriptStackTrace)) {
+        $taskFailureDetail += "`r`n$($_.ScriptStackTrace)"
+    }
+    Write-MaintenanceFailureResult -Path $ResultFile -Message $taskFailureDetail
     Write-Output "WinFire maintenance action '$Action' failed: $($_.Exception.Message)"
     exit 1
 }

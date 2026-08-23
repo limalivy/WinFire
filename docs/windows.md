@@ -46,8 +46,8 @@
 - **用户级输入法安装（出现在「替代默认输入法」下拉）**：`DllRegisterServer` 只做系统级注册
   （HKLM 的 CTF\TIP + Category）；`DllInstall(TRUE, "user")` 调用 `EnableLanguageProfile` /
   `EnableLanguageProfileByDefault` 与 `input.dll!InstallLayoutOrTip`（动态 `LoadLibrary`，签名
-  `HRESULT WINAPI(LPCWSTR, DWORD)`，
-  字符串格式 `"<langid十六进制>:<CLSID{大括号}><Profile{大括号}>"`，如 `0804:{...}{...}`），
+  `BOOL WINAPI(LPCWSTR, DWORD)`，
+  字符串格式 `"0x<langid十六进制>:<CLSID{大括号}><Profile{大括号}>;"`，如 `0x0804:{...}{...};`），
   把 TIP 写入**当前用户**输入法列表（HKCU）。Windows「设置 → 替代默认输入法」下拉枚举的正是
   用户级列表，仅系统级注册不会出现在下拉里；`DllInstall(FALSE, "user")` 对称清理用户状态。
   **`ILOT_UNINSTALL` 不可靠的兜底**：

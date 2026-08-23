@@ -69,9 +69,13 @@ jobs:
       - name: Install NSIS 3
         run: choco install nsis --version=3.12.0 --no-progress -y
 
-      - name: Test installer maintenance bootstrap
+      - name: Test installer registration contracts
         shell: pwsh
-        run: .\tests\maintenance_add_type_tests.ps1
+        run: |
+          .\tests\maintenance_add_type_tests.ps1
+          .\tests\maintenance_deferred_delete_tests.ps1
+          .\tests\maintenance_error_reporting_tests.ps1
+          .\tests\tsf_registration_contract_tests.ps1
 
       - name: Verify ATL headers (required by fire_tsf TIP)
         shell: pwsh
