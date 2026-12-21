@@ -1,5 +1,5 @@
 # ============================================================================
-# WinFire Installer Build — GitHub Actions
+# WinFire Installer Build & SignPath Code Signing — GitHub Actions
 #
 # 触发条件：
 #   1. VERSION.default 文件变更时自动构建并发布 Release
@@ -7,10 +7,13 @@
 #
 # 流程：
 #   1. 确定版本号（自动触发时从 VERSION.default 读取，手动触发时取用户输入）
-#   2. 安装 Inno Setup 6
-#   3. 执行 scripts/build_installer.ps1（编译 VS 工程 + 构建词库 + 打包）
-#   4. 创建 GitHub Release 并上传安装包
-#   5. 打版本标签 v<version> 并推送
+#   2. 检查 SignPath Foundation 配置（需配置 Secret: SIGNPATH_API_TOKEN 与 Variable: SIGNPATH_ORGANIZATION_ID）
+#   3. 执行 scripts/build_installer.ps1 -SkipPackage（编译 4 个 PE 并校验词库工具链）
+#   4. [若启用 SignPath] 第一轮签名：提交 fire_tsf.dll / fire_dictd.exe / fire_config.exe / tablebuilder.exe
+#      至 SignPath 签名，校验数字签名有效后回写到编译产物路径
+#   5. 执行 scripts/build_installer.ps1 -PackageOnly（Inno Setup 6 打包已签名二进制）并按版本号重命名
+#   6. [若启用 SignPath] 第二轮签名：提交 WinFire-Setup-v<version>.exe 至 SignPath 签名并校验
+#   7. 创建 GitHub Release 并上传安装包
 # ============================================================================
 name: Build Installer
 
@@ -26,6 +29,11 @@ on:
       version:
         description: '发版版本号（例如 0.1.0，对应的 tag 为 v0.1.0）'
         required: true
+      skip_signing:
+        description: '跳过 SignPath 代码签名（仅限调试构建）'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -36,6 +44,7 @@ jobs:
 
     outputs:
       version: ${{ steps.set-version.outputs.version }}
+      signed: ${{ steps.check-signpath.outputs.enabled }}
 
     steps:
       - name: Checkout
@@ -59,6 +68,44 @@ jobs:
           Write-Host "version=$ver"
           echo "version=$ver" >> $env:GITHUB_OUTPUT
 
+      - name: Check SignPath configuration
+        id: check-signpath
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_BINARIES_ARTIFACT_CONFIG: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_CONFIG }}
+          SIGNPATH_INSTALLER_ARTIFACT_CONFIG: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG }}
+          SKIP_SIGNING: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.skip_signing || 'false' }}
+        run: |
+          $hasToken = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)
+          $hasOrg = -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID)
+          $skip = ($env:SKIP_SIGNING -eq 'true')
+
+          if ($skip) {
+            Write-Host "SignPath signing explicitly skipped via workflow_dispatch input."
+            $enabled = "false"
+          } elseif ($hasToken -and $hasOrg) {
+            Write-Host "SignPath configuration detected. Two-stage Authenticode signing is ENABLED."
+            $enabled = "true"
+          } else {
+            Write-Warning "SignPath not configured yet (missing SIGNPATH_API_TOKEN secret or SIGNPATH_ORGANIZATION_ID variable). Proceeding with unsigned build."
+            $enabled = "false"
+          }
+
+          $projectSlug = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG)) { "WinFire" } else { $env:SIGNPATH_PROJECT_SLUG.Trim() }
+          $policySlug = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_SIGNING_POLICY_SLUG)) { "release-signing" } else { $env:SIGNPATH_SIGNING_POLICY_SLUG.Trim() }
+          $binConfig = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_BINARIES_ARTIFACT_CONFIG)) { "binaries-configuration" } else { $env:SIGNPATH_BINARIES_ARTIFACT_CONFIG.Trim() }
+          $instConfig = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_INSTALLER_ARTIFACT_CONFIG)) { "installer-configuration" } else { $env:SIGNPATH_INSTALLER_ARTIFACT_CONFIG.Trim() }
+
+          echo "enabled=$enabled" >> $env:GITHUB_OUTPUT
+          echo "project_slug=$projectSlug" >> $env:GITHUB_OUTPUT
+          echo "signing_policy_slug=$policySlug" >> $env:GITHUB_OUTPUT
+          echo "binaries_artifact_config=$binConfig" >> $env:GITHUB_OUTPUT
+          echo "installer_artifact_config=$instConfig" >> $env:GITHUB_OUTPUT
+
       - name: Install Inno Setup 6
         run: choco install innosetup --no-progress -y
 
@@ -70,9 +117,93 @@ jobs:
           if (-not $foundAtl) { throw "atlbase.h not found - ATL component is missing" }
           Write-Host "ATL found at: $foundAtl"
 
-      - name: Build Installer
+      - name: Build binaries and verify dict toolchain
         shell: pwsh
-        run: .\scripts\build_installer.ps1
+        run: .\scripts\build_installer.ps1 -SkipPackage
+
+      - name: Stage unsigned binaries for SignPath
+        if: steps.check-signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP "signpath-unsigned-binaries"
+          if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+          $files = @(
+            "windows\tsf\x64\Release\fire_tsf.dll",
+            "windows\dictd\x64\Release\fire_dictd.exe",
+            "windows\config\x64\Release\fire_config.exe",
+            "installer\staging\tablebuilder.exe"
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Expected binary not found: $f" }
+            Copy-Item -Path $f -Destination $stageDir -Force
+          }
+          Get-ChildItem $stageDir | Format-Table Name, Length
+
+      - name: Upload unsigned binaries artifact
+        id: upload-unsigned-binaries
+        if: steps.check-signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-binaries-${{ steps.set-version.outputs.version }}
+          path: ${{ runner.temp }}/signpath-unsigned-binaries
+          retention-days: 1
+
+      - name: Sign binaries with SignPath Foundation
+        if: steps.check-signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ steps.check-signpath.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.check-signpath.outputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ steps.check-signpath.outputs.binaries_artifact_config }}
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-binaries
+
+      - name: Apply and verify signed binaries
+        if: steps.check-signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "signpath-signed-binaries"
+          $workDir = Join-Path $env:RUNNER_TEMP "signpath-signed-binaries-extracted"
+          if (Test-Path $workDir) { Remove-Item $workDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+          # 兼容 SignPath 返回 ZIP 或直接解包文件两种形态
+          $zips = Get-ChildItem -Path $outDir -Filter "*.zip" -File -Recurse
+          if ($zips.Count -gt 0) {
+            Expand-Archive -Path $zips[0].FullName -DestinationPath $workDir -Force
+            $searchRoot = $workDir
+          } else {
+            $searchRoot = $outDir
+          }
+
+          $targets = @{
+            "fire_tsf.dll"     = "windows\tsf\x64\Release\fire_tsf.dll"
+            "fire_dictd.exe"   = "windows\dictd\x64\Release\fire_dictd.exe"
+            "fire_config.exe"  = "windows\config\x64\Release\fire_config.exe"
+            "tablebuilder.exe" = "installer\staging\tablebuilder.exe"
+          }
+
+          foreach ($name in $targets.Keys) {
+            $found = Get-ChildItem -Path $searchRoot -Filter $name -File -Recurse | Select-Object -First 1
+            if (-not $found) { throw "Signed binary not found in SignPath output: $name" }
+
+            $sig = Get-AuthenticodeSignature -FilePath $found.FullName
+            Write-Host "$name -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              throw "Invalid Authenticode signature on ${name}: $($sig.Status) ($($sig.StatusMessage))"
+            }
+
+            Copy-Item -Path $found.FullName -Destination $targets[$name] -Force
+          }
+
+      - name: Package Installer (Inno Setup 6)
+        shell: pwsh
+        run: .\scripts\build_installer.ps1 -PackageOnly
 
       - name: Rename installer with version
         shell: pwsh
@@ -84,15 +215,92 @@ jobs:
           Move-Item -Path $src -Destination $dst -Force
           Write-Host "Renamed to $dst"
 
+      - name: Upload unsigned installer artifact
+        id: upload-unsigned-installer
+        if: steps.check-signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer-${{ steps.set-version.outputs.version }}
+          path: dist/WinFire-Setup-v${{ steps.set-version.outputs.version }}.exe
+          retention-days: 1
+
+      - name: Sign installer with SignPath Foundation
+        if: steps.check-signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ steps.check-signpath.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.check-signpath.outputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ steps.check-signpath.outputs.installer_artifact_config }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-installer
+
+      - name: Apply and verify signed installer
+        if: steps.check-signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.set-version.outputs.version }}"
+          $expectedName = "WinFire-Setup-v$ver.exe"
+          $outDir = Join-Path $env:RUNNER_TEMP "signpath-signed-installer"
+          $workDir = Join-Path $env:RUNNER_TEMP "signpath-signed-installer-extracted"
+          if (Test-Path $workDir) { Remove-Item $workDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+          $zips = Get-ChildItem -Path $outDir -Filter "*.zip" -File -Recurse
+          if ($zips.Count -gt 0) {
+            Expand-Archive -Path $zips[0].FullName -DestinationPath $workDir -Force
+            $searchRoot = $workDir
+          } else {
+            $searchRoot = $outDir
+          }
+
+          $found = Get-ChildItem -Path $searchRoot -Filter $expectedName -File -Recurse | Select-Object -First 1
+          if (-not $found) {
+            $found = Get-ChildItem -Path $searchRoot -Filter "WinFire-Setup-*.exe" -File -Recurse | Select-Object -First 1
+          }
+          if (-not $found) { throw "Signed installer not found in SignPath output" }
+
+          $sig = Get-AuthenticodeSignature -FilePath $found.FullName
+          Write-Host "$($found.Name) -> Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "Invalid Authenticode signature on installer: $($sig.Status) ($($sig.StatusMessage))"
+          }
+
+          Copy-Item -Path $found.FullName -Destination "dist\$expectedName" -Force
+
+      - name: Prepare Release Notes
+        id: release-notes
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.set-version.outputs.version }}"
+          $signed = "${{ steps.check-signpath.outputs.enabled }}"
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          if ($signed -eq "true") {
+            $lines = @(
+              "微火五笔输入法 v$ver",
+              "",
+              "自动构建并通过 SignPath Foundation 完成代码签名（GitHub Actions）。",
+              "Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)."
+            )
+          } else {
+            $lines = @(
+              "微火五笔输入法 v$ver",
+              "",
+              "自动构建于 GitHub Actions。本版本未启用代码签名。"
+            )
+          }
+          $lines += @("", "[Code signing policy](https://github.com/limalivy/WinFire/blob/main/CODE_SIGNING_POLICY.md)")
+          $lines -join "`n" | Set-Content -Path $notesFile -Encoding utf8
+          echo "body_path=$notesFile" >> $env:GITHUB_OUTPUT
+
       - name: Create Release and Upload Artifact
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.set-version.outputs.version }}
           name: WinFire v${{ steps.set-version.outputs.version }}
-          body: |
-            微火五笔输入法 v${{ steps.set-version.outputs.version }}
-
-            自动构建于 GitHub Actions。
+          body_path: ${{ steps.release-notes.outputs.body_path }}
           generate_release_notes: true
           draft: false
           prerelease: false

@@ -11,12 +11,20 @@
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File build_installer.ps1
-#   powershell -ExecutionPolicy Bypass -File build_installer.ps1 -SkipBuild   # 跳过 VS 编译（用现有产物）
+#   powershell -ExecutionPolicy Bypass -File build_installer.ps1 -SkipBuild     # 跳过 VS 编译（用现有产物）
+#   powershell -ExecutionPolicy Bypass -File build_installer.ps1 -SkipPackage   # 仅编译与校验，跳过 ISCC 打包（供 CI 打包前签名）
+#   powershell -ExecutionPolicy Bypass -File build_installer.ps1 -PackageOnly   # 仅执行 ISCC 打包（保留已签名的二进制产物）
 # ============================================================================
 [CmdletBinding()]
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipPackage,
+    [switch]$PackageOnly
 )
+
+if ($SkipPackage -and $PackageOnly) {
+    throw "Cannot specify both -SkipPackage and -PackageOnly."
+}
 
 $ErrorActionPreference = "Stop"
 $ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -56,8 +64,9 @@ function Find-ISCC {
 }
 
 # ============================================================================
-# 1. 编译 VS 工程（fire_tsf.dll + fire_config.exe）
+# 1. 编译 VS 工程（fire_tsf.dll + fire_config.exe + fire_dictd.exe）
 # ============================================================================
+if (-not $PackageOnly) {
 if (-not $SkipBuild) {
     Write-Step "[1/5] Compiling Visual Studio projects"
     $msbuild = Find-MSBuild
@@ -155,6 +164,14 @@ Write-Step "[4/5] Generating default config.json"
 $configPath = Join-Path $StagingDir "config.json"
 Copy-Item "$RepoRoot\resources\config.default.json" $configPath -Force
 Write-Host "  [OK] $configPath" -ForegroundColor Green
+} else {
+    Write-Step "[1-4/5] Skipping build and staging (-PackageOnly)"
+}
+
+if ($SkipPackage) {
+    Write-Step "[5/5] Skipping Inno Setup packaging (-SkipPackage)"
+    exit 0
+}
 
 # ============================================================================
 # 5. 调用 ISCC 生成 installer

@@ -2,6 +2,20 @@
 
 > **致谢**：本项目移植自 macOS 平台的 [**业火五笔输入法（Fire）**](https://github.com/qwertyyb/Fire)（作者 @qwertyyb）。感谢原作者以 Swift + InputMethodKit + SwiftUI + SQLCipher 完整实现了一个现代化的五笔输入法，并将其开源。WinFire 的核心状态机、词库设计、标点成对状态机、顶字规则、按应用输入模式、输入统计等关键逻辑均源自 Fire 项目，仅做了 Swift → C++17 的语言转译与跨平台适配。**没有业火输入法的开源贡献，就没有 WinFire。**
 
+## Download
+
+WinFire 是一款离线运行的 Windows 五笔输入法，支持五笔 86、98 和拼音反查。
+
+[下载 Windows x64 安装包（v0.0.2）](https://github.com/limalivy/WinFire/releases/download/v0.0.2/WinFire-Setup-v0.0.2.exe) · [最新正式版](https://github.com/limalivy/WinFire/releases/latest) · [所有版本](https://github.com/limalivy/WinFire/releases)
+
+### Code signing policy
+
+WinFire 正在申请使用 SignPath Foundation 的证书为 Windows 安装包和程序文件签名。v0.0.2 发布时尚未启用签名。以下声明仅适用于发布说明中标明已签名的版本。
+
+> Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+签名范围、维护者和审批流程见 [Code signing policy](CODE_SIGNING_POLICY.md)。输入和词库查询在本机完成，详见[隐私政策](CODE_SIGNING_POLICY.md#3-privacy-policy)。
+
 ## 项目简介
 
 WinFire 是业火五笔输入法在 Windows 平台的非官方移植版。核心策略是**抽离平台无关内核**（状态机 + 词库，纯 C++17），Windows 平台各层只做「宿主适配 + UI 渲染」。
@@ -216,11 +230,9 @@ WinFire 支持用户自行替换五笔码表（86 / 98 版）和拼音码表，�
 
 安装包或运行时某些杀毒软件可能会弹出安全警告，原因如下：
 
-### Windows Defender：未验证发布者
+### Windows Defender：数字签名与 SmartScreen 提示
 
-安装包 `WinFire-Setup.exe` 没有数字签名（Authenticode 签名证书需每年付费，对开源项目不现实），因此 Windows Defender 会显示「Windows 已保护你的电脑」/「未验证的发布者」。这是正常现象，点击「仍要运行」即可。
-
-若仍不放心，可先右键安装包 → 属性 → 数字签名（确认无签名），然后查杀确认无毒后再安装。
+Windows 可能对未签名的安装包显示「未验证的发布者」。如果发布说明标明该版本已通过 SignPath 签名，请右键点击安装包，打开「属性 → 数字签名」，确认签名有效且签名者为 `SignPath Foundation`。如果签名缺失、无效或与发布说明不符，请停止安装。
 
 ### 其他杀毒软件：注册表与自启动报警
 

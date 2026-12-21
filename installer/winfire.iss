@@ -31,7 +31,7 @@
 #endif
 #define MyAppPublisher     "WinFire Project"
 #define MyAppExeName       "fire_config.exe"
-#define MyAppURL          "https://github.com/WinFire/WinFire"
+#define MyAppURL          "https://github.com/limalivy/WinFire"
 
 ; 安装/卸载 AppId（Inno 用它派生「程序和功能」卸载注册表键：{AppId}_is1）。
 ; MyAppIdRaw 为纯 GUID；MyAppId 前导 {{ 是 Inno 对字面 { 的转义，实际 AppId
